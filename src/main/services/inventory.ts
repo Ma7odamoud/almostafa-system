@@ -4,9 +4,12 @@ import { today } from '@shared/dates'
 import type { Fabric, Lookup, Paged, StockMovement } from '@shared/types'
 import { AppError, type Database, type Queryable } from '../db/sqlserver'
 
-/** No movement other than the opening balance, and never used in a tailoring order. */
+/**
+ * No movement other than the opening balance, and no tailoring line except RELEASED ones
+ * (reservations dropped before cutting: no stock moved, no cost).
+ */
 const OPENING_ONLY = (fid: string) => `NOT EXISTS (SELECT 1 FROM dbo.stock_movements m WHERE m.fabric_id = ${fid} AND m.kind <> 'OPENING')
-              AND NOT EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = ${fid})`
+              AND NOT EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = ${fid} AND l.state <> 'RELEASED')`
 import { audit, lockFabric, moveStock } from '../accounting/stock'
 
 export const FABRIC_SELECT = `
@@ -42,7 +45,7 @@ export class InventoryService {
     const where: string[] = []
     if (!f.includeArchived) where.push('f.is_archived = 0')
     if (f.typeId) where.push('f.type_id = @typeId')
-    if (f.search) where.push('(f.name LIKE @s OR f.sku LIKE @s OR t.name LIKE @s)')
+    if (f.search) where.push('(f.name LIKE @s OR f.sku LIKE @s OR t.name LIKE @s OR s.name LIKE @s)')
     if (f.lowStockOnly) where.push('f.low_stock_qty IS NOT NULL AND f.stock_qty - f.reserved_qty <= f.low_stock_qty')
     return this.db.query<Fabric>(
       `${FABRIC_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY f.is_archived, f.name`,
@@ -124,37 +127,43 @@ export class InventoryService {
         }
       )
       await audit(q, 'UPDATE', 'fabric', d.id, { before, after: d })
-      if (d.stockQty != null && d.stockQty !== (before as { stock_qty: number }).stock_qty) {
-        const ok = await q.one<{ ok: number }>(`SELECT CASE WHEN ${OPENING_ONLY('@id')} THEN 1 ELSE 0 END AS ok`, { id: d.id })
-        if (ok!.ok) await this.correctOpening(q, d.id, d.stockQty)
-        else await this.adjustIn(q, d.id, d.stockQty, d.date ?? today(), d.stockReason ?? 'تعديل الكمية من بيانات الصنف')
+      const b = before as { stock_qty: number; stock_value: number }
+      const ok = await q.one<{ ok: number }>(`SELECT CASE WHEN ${OPENING_ONLY('@id')} THEN 1 ELSE 0 END AS ok`, { id: d.id })
+      if (ok!.ok) {
+        // only an opening balance: quantity AND purchase price define it, so both can be corrected
+        const qty = d.stockQty ?? b.stock_qty
+        if (qty !== b.stock_qty || lineAmount(qty, d.purchaseCost) !== b.stock_value) await this.correctOpening(q, d.id, qty, d.purchaseCost)
+      } else if (d.stockQty != null && d.stockQty !== b.stock_qty) {
+        await this.adjustIn(q, d.id, d.stockQty, d.date ?? today(), d.stockReason ?? 'تعديل الكمية من بيانات الصنف')
       }
     })
     return this.get(d.id)
   }
 
-  /** Opening-balance typo fix: an extra OPENING movement (not part of profit), and initial_qty follows. */
-  private async correctOpening(q: Queryable, fabricId: number, newQty: number): Promise<void> {
+  /**
+   * Opening-balance correction: brings the balance to newQty valued at unitCost, with OPENING movements
+   * (not part of profit) dated on the original opening date; initial_qty follows.
+   */
+  private async correctOpening(q: Queryable, fabricId: number, newQty: number, unitCost: number): Promise<void> {
     const f = await lockFabric(q, fabricId)
-    const delta = newQty - f.stock_qty
-    const info = await q.one<{ d: string | null; c: number }>(
-      `SELECT (SELECT CONVERT(CHAR(10), MIN(business_date), 23) FROM dbo.stock_movements WHERE fabric_id=@id AND kind='OPENING') AS d,
-              CASE WHEN stock_qty > 0 THEN (stock_value * 100 + stock_qty / 2) / stock_qty ELSE last_purchase_cost END AS c
-         FROM dbo.fabrics WHERE id=@id`,
+    const info = await q.one<{ d: string | null }>(
+      `SELECT CONVERT(CHAR(10), MIN(business_date), 23) AS d FROM dbo.stock_movements WHERE fabric_id=@id AND kind='OPENING'`,
       { id: fabricId }
     )
-    await moveStock(q, {
-      fabricId,
-      kind: 'OPENING',
-      qtyDelta: delta,
-      valueDelta: delta > 0 ? lineAmount(delta, info!.c) : undefined,
-      date: info!.d ?? today(),
-      refType: 'FABRIC',
-      refId: fabricId,
-      note: 'تصحيح رصيد أول المدة'
-    })
+    const date = info!.d ?? today()
+    const target = lineAmount(newQty, unitCost)
+    const dq = newQty - f.stock_qty
+    const dv = target - f.stock_value
+    const base = { fabricId, kind: 'OPENING' as const, date, refType: 'FABRIC', refId: fabricId, note: 'تصحيح رصيد أول المدة' }
+    if ((dq > 0 && dv >= 0) || (dq < 0 && dv <= 0 && newQty > 0)) {
+      await moveStock(q, { ...base, qtyDelta: dq, valueDelta: dv })
+    } else {
+      // value moves against the quantity (or only the price changed): take the old balance out, put the new one in
+      if (f.stock_qty > 0) await moveStock(q, { ...base, qtyDelta: -f.stock_qty })
+      if (newQty > 0) await moveStock(q, { ...base, qtyDelta: newQty, valueDelta: target })
+    }
     await q.exec('UPDATE dbo.fabrics SET initial_qty=@n WHERE id=@id', { n: newQty, id: fabricId })
-    await audit(q, 'CORRECT_OPENING', 'fabric', fabricId, { from: f.stock_qty, to: newQty })
+    await audit(q, 'CORRECT_OPENING', 'fabric', fabricId, { from: { qty: f.stock_qty, value: f.stock_value }, to: { qty: newQty, value: target } })
   }
 
   /**
@@ -176,6 +185,7 @@ export class InventoryService {
       await q.exec(`EXEC sp_set_session_context @key = N'delete_fabric_id', @value = @id`, { id })
       try {
         await q.exec('DELETE FROM dbo.stock_movements WHERE fabric_id=@id', { id })
+        await q.exec(`DELETE FROM dbo.tailoring_fabric_lines WHERE fabric_id=@id AND state='RELEASED'`, { id })
       } finally {
         await q.exec(`EXEC sp_set_session_context @key = N'delete_fabric_id', @value = NULL`)
       }

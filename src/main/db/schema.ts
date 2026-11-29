@@ -329,6 +329,22 @@ export const MIGRATIONS: Migration[] = [
          DELETE m FROM dbo.stock_movements m JOIN deleted d ON d.id = m.id;
        END`
     ]
+  },
+  {
+    version: 3,
+    name: 'deleting a fabric also removes its released (never cut) tailoring lines',
+    batches: [
+      // A RELEASED line was only a reservation that was dropped (order edited or cancelled before cutting):
+      // no stock moved and no cost. It may go with the fabric being deleted; every other line stays protected.
+      `ALTER TRIGGER dbo.trg_tfl_no_delete ON dbo.tailoring_fabric_lines INSTEAD OF DELETE AS
+       BEGIN
+         SET NOCOUNT ON;
+         DECLARE @fid INT = TRY_CAST(SESSION_CONTEXT(N'delete_fabric_id') AS INT);
+         IF @fid IS NULL OR EXISTS (SELECT 1 FROM deleted WHERE fabric_id <> @fid OR state <> 'RELEASED')
+           ${T('لا يمكن حذف بند قماش من طلب تفصيل.')}
+         DELETE l FROM dbo.tailoring_fabric_lines l JOIN deleted d ON d.id = l.id;
+       END`
+    ]
   }
 ]
 

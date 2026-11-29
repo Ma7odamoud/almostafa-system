@@ -31,6 +31,18 @@ describe('editing meters from the fabric form', () => {
     expect((await s.health.check()).ok).toBe(true)
   })
 
+  it('re-values the opening balance when only the purchase price changes', async () => {
+    const f = await s.inventory.create({ sku: 'E-3', name: 'سلاب', purchaseCost: egp(100), initialQty: m(50), date: D })
+    const up = await s.inventory.update({ ...base(f), purchaseCost: egp(120) })
+    expect(up).toMatchObject({ stock_qty: m(50), stock_value: egp(6000), avg_cost: egp(120), initial_qty: m(50) })
+    const up2 = await s.inventory.update({ ...base(f), purchaseCost: egp(90), stockQty: m(60) })
+    expect(up2).toMatchObject({ stock_qty: m(60), stock_value: egp(5400), avg_cost: egp(90) })
+    const up3 = await s.inventory.update({ ...base(f), purchaseCost: egp(150), stockQty: m(40) })
+    expect(up3).toMatchObject({ stock_qty: m(40), stock_value: egp(6000) })
+    expect(await net()).toBe(0)
+    expect((await s.health.check()).ok).toBe(true)
+  })
+
   it('books a count adjustment once the fabric has transactions', async () => {
     const f = await s.inventory.create({ sku: 'E-2', name: 'صوف', purchaseCost: egp(100), initialQty: m(10), date: D })
     await s.sales.create({ date: D, lines: [{ fabricId: f.id, qty: m(2), unitPrice: egp(150) }] })
@@ -54,6 +66,25 @@ describe('deleting a fabric', () => {
     await expect(s.inventory.get(f.id)).rejects.toThrow()
     expect((await s.inventory.movements(f.id, {})).total).toBe(0)
     expect((await s.health.check()).ok).toBe(true)
+  })
+
+  it('deletes a fabric whose only tailoring use was a reservation cancelled before cutting', async () => {
+    const f = await s.inventory.create({ sku: 'D-2', name: 'محجوز ثم ألغي', purchaseCost: egp(140), initialQty: m(30), date: D })
+    const o = await s.tailoring.save({ fabricSource: 'STORE', lines: [{ fabricId: f.id, qty: m(3) }], suitPrice: egp(3000), tailorFee: egp(700), orderDate: D })
+    await s.tailoring.cancel({ id: o.id, date: D, reason: 'إلغاء' })
+    expect((await s.inventory.get(f.id)).can_delete).toBe(true)
+    await s.inventory.remove(f.id)
+    await expect(s.inventory.get(f.id)).rejects.toThrow()
+    expect((await s.tailoring.get(o.id)).status).toBe('CANCELLED')
+    expect((await s.health.check()).ok).toBe(true)
+  })
+
+  it('keeps a fabric that is reserved or was cut for tailoring', async () => {
+    const f = await s.inventory.create({ sku: 'D-3', name: 'محجوز', purchaseCost: egp(140), initialQty: m(30), date: D })
+    await s.tailoring.save({ fabricSource: 'STORE', lines: [{ fabricId: f.id, qty: m(3) }], suitPrice: egp(3000), tailorFee: egp(700), orderDate: D })
+    expect((await s.inventory.get(f.id)).can_delete).toBe(false)
+    await expect(s.inventory.remove(f.id)).rejects.toThrow(/أرشفته/)
+    await expect(s.db.exec('DELETE FROM dbo.tailoring_fabric_lines WHERE fabric_id=@id', { id: f.id })).rejects.toThrow(/بند قماش/)
   })
 
   it('refuses a fabric that was sold, and the ledger stays protected outside the app path', async () => {

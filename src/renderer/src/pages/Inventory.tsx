@@ -77,7 +77,7 @@ function FabricsTab() {
       <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 p-3">
         <div className="relative w-72">
           <Search className="absolute right-3 top-3 size-4 text-ink-300" />
-          <Input className="pr-9" placeholder="بحث بالاسم أو الكود أو النوع" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <Input className="pr-9" placeholder="بحث بالاسم أو الكود أو المورد" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <Select className="w-44" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
           <option value="">كل الأنواع</option>
@@ -115,9 +115,8 @@ function FabricsTab() {
                 </th>
                 <th>الكود</th>
                 <th>اسم القماش</th>
-                <th>النوع</th>
+                <th>المورد</th>
                 <th>الرصيد</th>
-                <th>محجوز للتفصيل</th>
                 <th>المتاح للبيع</th>
                 <th>متوسط تكلفة المتر</th>
                 <th>سعر البيع/م</th>
@@ -133,11 +132,10 @@ function FabricsTab() {
                   </td>
                   <td className="num font-semibold text-ink-500">{f.sku}</td>
                   <td className="font-semibold">{f.name}</td>
-                  <td className="text-ink-500">{f.type_name ?? '—'}</td>
+                  <td className="text-ink-500">{f.supplier_name ?? '—'}</td>
                   <td>
                     <Meters v={f.stock_qty} />
                   </td>
-                  <td className="text-ink-400">{f.reserved_qty ? <Meters v={f.reserved_qty} /> : '—'}</td>
                   <td>
                     <Meters v={f.available_qty} className={f.available_qty <= 0 ? 'font-bold text-red-600' : f.is_low ? 'font-bold text-amber-600' : 'font-bold'} />
                   </td>
@@ -170,9 +168,6 @@ function FabricsTab() {
                 </td>
                 <td>
                   <Meters v={totals.qty} />
-                </td>
-                <td>
-                  <Meters v={totals.reserved} />
                 </td>
                 <td colSpan={3}></td>
                 <td>
@@ -288,7 +283,10 @@ function FabricForm({ fabric, onClose }: { fabric?: Fabric; onClose: () => void 
             ))}
           </Select>
         </Field>
-        <Field label="سعر شراء المتر" hint={fabric ? 'سعر مرجعي — لا يغير تكلفة المخزون الحالي ولا العمليات السابقة' : 'تكلفة الرصيد الافتتاحي'}>
+        <Field
+          label="سعر شراء المتر"
+          hint={!fabric || fabric.can_delete ? 'تكلفة الرصيد الافتتاحي' : 'سعر مرجعي — تكلفة المخزون تتحدد من فواتير الشراء، ولا تتغير العمليات السابقة'}
+        >
           <NumInput suffix="ج.م" value={f.purchaseCost} onChange={set('purchaseCost')} />
         </Field>
         <Field label="سعر البيع الافتراضي للمتر" hint="اختياري — يمكن تغييره عند كل بيع">
