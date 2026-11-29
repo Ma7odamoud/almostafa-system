@@ -1,0 +1,336 @@
+/**
+ * Versioned schema migrations for SQL Server.
+ * Each migration is a list of batches (a CREATE TRIGGER must be alone in its batch).
+ *
+ * Units: money = BIGINT piasters, quantities = BIGINT centimeters, prices = piasters per meter.
+ */
+import type { Database } from './sqlserver'
+
+export interface Migration {
+  version: number
+  name: string
+  batches: string[]
+}
+
+const T = (msg: string) => `THROW 50001, N'${msg}', 1;`
+
+/** Table whose rows can never be updated or deleted once written (pure ledger). */
+const ledgerLock = (table: string, label: string) => [
+  `CREATE TRIGGER dbo.trg_${table}_no_update ON dbo.${table} INSTEAD OF UPDATE AS BEGIN SET NOCOUNT ON; ${T(`لا يمكن تعديل ${label} بعد تسجيله. استخدم قيد تصحيح.`)} END`,
+  `CREATE TRIGGER dbo.trg_${table}_no_delete ON dbo.${table} INSTEAD OF DELETE AS BEGIN SET NOCOUNT ON; ${T(`لا يمكن حذف ${label}. السجلات المالية محمية.`)} END`
+]
+
+/** Document header: only the reversal link and notes may change; never deleted. */
+const documentLock = (table: string, label: string, frozenCols: string[]) => [
+  `CREATE TRIGGER dbo.trg_${table}_no_delete ON dbo.${table} INSTEAD OF DELETE AS BEGIN SET NOCOUNT ON; ${T(`لا يمكن حذف ${label}. استخدم الإلغاء العكسي.`)} END`,
+  `CREATE TRIGGER dbo.trg_${table}_guard ON dbo.${table} AFTER UPDATE AS
+   BEGIN
+     SET NOCOUNT ON;
+     IF ${frozenCols.map((c) => `UPDATE(${c})`).join(' OR ')}
+       ${T(`لا يمكن تعديل بيانات ${label} المالية بعد تسجيلها. استخدم الإلغاء العكسي.`)}
+     IF EXISTS (SELECT 1 FROM inserted i JOIN deleted d ON d.id = i.id
+                WHERE d.reversed_by_id IS NOT NULL AND (i.reversed_by_id IS NULL OR i.reversed_by_id <> d.reversed_by_id))
+       ${T(`تم إلغاء ${label} من قبل`)}
+   END`
+]
+
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'initial schema',
+    batches: [
+      `CREATE TABLE dbo.settings (
+         k NVARCHAR(100) NOT NULL CONSTRAINT PK_settings PRIMARY KEY,
+         v NVARCHAR(MAX) NOT NULL)`,
+
+      `CREATE TABLE dbo.fabric_types (
+         id INT IDENTITY(1,1) CONSTRAINT PK_fabric_types PRIMARY KEY,
+         name NVARCHAR(100) NOT NULL CONSTRAINT UQ_fabric_types_name UNIQUE,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_fabric_types_created DEFAULT SYSDATETIME())`,
+
+      `CREATE TABLE dbo.suppliers (
+         id INT IDENTITY(1,1) CONSTRAINT PK_suppliers PRIMARY KEY,
+         name NVARCHAR(150) NOT NULL,
+         phone NVARCHAR(30) NULL,
+         notes NVARCHAR(1000) NULL,
+         is_archived BIT NOT NULL CONSTRAINT DF_suppliers_arch DEFAULT 0,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_suppliers_created DEFAULT SYSDATETIME())`,
+
+      `CREATE TABLE dbo.customers (
+         id INT IDENTITY(1,1) CONSTRAINT PK_customers PRIMARY KEY,
+         name NVARCHAR(150) NOT NULL,
+         phone NVARCHAR(30) NULL,
+         notes NVARCHAR(1000) NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_customers_created DEFAULT SYSDATETIME())`,
+      `CREATE INDEX IX_customers_name ON dbo.customers(name)`,
+      `CREATE INDEX IX_customers_phone ON dbo.customers(phone)`,
+
+      `CREATE TABLE dbo.fabrics (
+         id INT IDENTITY(1,1) CONSTRAINT PK_fabrics PRIMARY KEY,
+         sku NVARCHAR(50) NOT NULL CONSTRAINT UQ_fabrics_sku UNIQUE,
+         name NVARCHAR(150) NOT NULL,
+         type_id INT NULL CONSTRAINT FK_fabrics_type REFERENCES dbo.fabric_types(id),
+         supplier_id INT NULL CONSTRAINT FK_fabrics_supplier REFERENCES dbo.suppliers(id),
+         last_purchase_cost BIGINT NOT NULL CONSTRAINT DF_fabrics_lpc DEFAULT 0,
+         default_sell_price BIGINT NULL,
+         initial_qty BIGINT NOT NULL CONSTRAINT DF_fabrics_init DEFAULT 0,
+         stock_qty BIGINT NOT NULL CONSTRAINT DF_fabrics_qty DEFAULT 0,
+         stock_value BIGINT NOT NULL CONSTRAINT DF_fabrics_val DEFAULT 0,
+         reserved_qty BIGINT NOT NULL CONSTRAINT DF_fabrics_res DEFAULT 0,
+         low_stock_qty BIGINT NULL,
+         is_archived BIT NOT NULL CONSTRAINT DF_fabrics_arch DEFAULT 0,
+         notes NVARCHAR(1000) NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_fabrics_created DEFAULT SYSDATETIME(),
+         updated_at DATETIME2(0) NOT NULL CONSTRAINT DF_fabrics_updated DEFAULT SYSDATETIME(),
+         CONSTRAINT CK_fabrics_prices CHECK (last_purchase_cost >= 0 AND (default_sell_price IS NULL OR default_sell_price >= 0) AND initial_qty >= 0),
+         CONSTRAINT CK_fabrics_stock CHECK (stock_qty >= 0 AND stock_value >= 0 AND reserved_qty >= 0 AND (stock_qty > 0 OR stock_value = 0)))`,
+      `CREATE INDEX IX_fabrics_name ON dbo.fabrics(name)`,
+      `CREATE INDEX IX_fabrics_type ON dbo.fabrics(type_id)`,
+
+      // ---------------------------------------------------------------- inventory ledger
+      `CREATE TABLE dbo.stock_movements (
+         id BIGINT IDENTITY(1,1) CONSTRAINT PK_stock_movements PRIMARY KEY,
+         fabric_id INT NOT NULL CONSTRAINT FK_sm_fabric REFERENCES dbo.fabrics(id),
+         business_date DATE NOT NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_sm_created DEFAULT SYSDATETIME(),
+         kind VARCHAR(30) NOT NULL CONSTRAINT CK_sm_kind CHECK (kind IN
+           ('OPENING','PURCHASE','PURCHASE_REVERSAL','SALE','SALE_REVERSAL','TAILORING_CONSUME','TAILORING_RETURN','ADJUSTMENT')),
+         qty_delta BIGINT NOT NULL CONSTRAINT CK_sm_qty CHECK (qty_delta <> 0),
+         value_delta BIGINT NOT NULL,
+         ref_type VARCHAR(30) NULL,
+         ref_id INT NULL,
+         qty_after BIGINT NOT NULL,
+         value_after BIGINT NOT NULL,
+         note NVARCHAR(500) NULL)`,
+      `CREATE INDEX IX_sm_fabric ON dbo.stock_movements(fabric_id, id)`,
+      `CREATE INDEX IX_sm_date ON dbo.stock_movements(business_date) INCLUDE (kind, fabric_id, qty_delta, value_delta)`,
+      `CREATE INDEX IX_sm_ref ON dbo.stock_movements(ref_type, ref_id)`,
+
+      // ---------------------------------------------------------------- purchases
+      `CREATE TABLE dbo.purchases (
+         id INT IDENTITY(1,1) CONSTRAINT PK_purchases PRIMARY KEY,
+         purchase_no AS ('P-' + RIGHT('000000' + CAST(id AS VARCHAR(10)), 6)) PERSISTED,
+         supplier_id INT NULL CONSTRAINT FK_purchases_supplier REFERENCES dbo.suppliers(id),
+         business_date DATE NOT NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_purchases_created DEFAULT SYSDATETIME(),
+         total_qty BIGINT NOT NULL,
+         total BIGINT NOT NULL,
+         reversal_of_id INT NULL CONSTRAINT FK_purchases_rev REFERENCES dbo.purchases(id),
+         reversed_by_id INT NULL CONSTRAINT FK_purchases_revby REFERENCES dbo.purchases(id),
+         reversal_reason NVARCHAR(500) NULL,
+         notes NVARCHAR(1000) NULL)`,
+      `CREATE INDEX IX_purchases_date ON dbo.purchases(business_date)`,
+      `CREATE UNIQUE INDEX UX_purchases_reversal ON dbo.purchases(reversal_of_id) WHERE reversal_of_id IS NOT NULL`,
+      `CREATE TABLE dbo.purchase_lines (
+         id INT IDENTITY(1,1) CONSTRAINT PK_purchase_lines PRIMARY KEY,
+         purchase_id INT NOT NULL CONSTRAINT FK_pl_purchase REFERENCES dbo.purchases(id),
+         fabric_id INT NOT NULL CONSTRAINT FK_pl_fabric REFERENCES dbo.fabrics(id),
+         qty BIGINT NOT NULL CONSTRAINT CK_pl_qty CHECK (qty <> 0),
+         unit_cost BIGINT NOT NULL CONSTRAINT CK_pl_cost CHECK (unit_cost >= 0),
+         line_total BIGINT NOT NULL)`,
+      `CREATE INDEX IX_pl_purchase ON dbo.purchase_lines(purchase_id)`,
+      `CREATE INDEX IX_pl_fabric ON dbo.purchase_lines(fabric_id)`,
+
+      // ---------------------------------------------------------------- fabric sales
+      `CREATE TABLE dbo.sales (
+         id INT IDENTITY(1,1) CONSTRAINT PK_sales PRIMARY KEY,
+         invoice_no AS ('S-' + RIGHT('000000' + CAST(id AS VARCHAR(10)), 6)) PERSISTED,
+         customer_id INT NULL CONSTRAINT FK_sales_customer REFERENCES dbo.customers(id),
+         customer_name NVARCHAR(150) NULL,
+         customer_phone NVARCHAR(30) NULL,
+         business_date DATE NOT NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_sales_created DEFAULT SYSDATETIME(),
+         total_qty BIGINT NOT NULL,
+         revenue BIGINT NOT NULL,
+         cost BIGINT NOT NULL,
+         profit BIGINT NOT NULL,
+         reversal_of_id INT NULL CONSTRAINT FK_sales_rev REFERENCES dbo.sales(id),
+         reversed_by_id INT NULL CONSTRAINT FK_sales_revby REFERENCES dbo.sales(id),
+         reversal_reason NVARCHAR(500) NULL,
+         notes NVARCHAR(1000) NULL,
+         CONSTRAINT CK_sales_profit CHECK (profit = revenue - cost))`,
+      `CREATE INDEX IX_sales_date ON dbo.sales(business_date) INCLUDE (revenue, cost, profit, total_qty, reversal_of_id)`,
+      `CREATE UNIQUE INDEX UX_sales_reversal ON dbo.sales(reversal_of_id) WHERE reversal_of_id IS NOT NULL`,
+      `CREATE TABLE dbo.sale_lines (
+         id INT IDENTITY(1,1) CONSTRAINT PK_sale_lines PRIMARY KEY,
+         sale_id INT NOT NULL CONSTRAINT FK_sl_sale REFERENCES dbo.sales(id),
+         fabric_id INT NOT NULL CONSTRAINT FK_sl_fabric REFERENCES dbo.fabrics(id),
+         qty BIGINT NOT NULL CONSTRAINT CK_sl_qty CHECK (qty <> 0),
+         unit_price BIGINT NOT NULL CONSTRAINT CK_sl_price CHECK (unit_price >= 0),
+         unit_cost BIGINT NOT NULL,
+         revenue BIGINT NOT NULL,
+         cost BIGINT NOT NULL,
+         profit BIGINT NOT NULL,
+         CONSTRAINT CK_sl_profit CHECK (profit = revenue - cost))`,
+      `CREATE INDEX IX_sl_sale ON dbo.sale_lines(sale_id)`,
+      `CREATE INDEX IX_sl_fabric ON dbo.sale_lines(fabric_id) INCLUDE (sale_id, qty, revenue, cost, profit)`,
+
+      // ---------------------------------------------------------------- tailoring
+      `CREATE TABLE dbo.tailoring_orders (
+         id INT IDENTITY(1,1) CONSTRAINT PK_tailoring_orders PRIMARY KEY,
+         order_no AS ('T-' + RIGHT('000000' + CAST(id AS VARCHAR(10)), 6)) PERSISTED,
+         customer_id INT NULL CONSTRAINT FK_to_customer REFERENCES dbo.customers(id),
+         customer_name NVARCHAR(150) NULL,
+         customer_phone NVARCHAR(30) NULL,
+         description NVARCHAR(300) NULL,
+         fabric_source VARCHAR(10) NOT NULL CONSTRAINT CK_to_source CHECK (fabric_source IN ('STORE','CUSTOMER')),
+         suit_price BIGINT NOT NULL CONSTRAINT CK_to_price CHECK (suit_price > 0),
+         tailor_fee BIGINT NOT NULL CONSTRAINT CK_to_fee CHECK (tailor_fee >= 0),
+         extra_costs BIGINT NOT NULL CONSTRAINT CK_to_extra CHECK (extra_costs >= 0),
+         status VARCHAR(15) NOT NULL CONSTRAINT CK_to_status CHECK (status IN ('PENDING','IN_PROGRESS','COMPLETED','DELIVERED','CANCELLED')),
+         order_date DATE NOT NULL,
+         due_date DATE NULL,
+         started_date DATE NULL,
+         completed_date DATE NULL,
+         delivered_date DATE NULL,
+         cancelled_date DATE NULL,
+         cancel_reason NVARCHAR(500) NULL,
+         measurements NVARCHAR(2000) NULL,
+         notes NVARCHAR(1000) NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_to_created DEFAULT SYSDATETIME(),
+         updated_at DATETIME2(0) NOT NULL CONSTRAINT DF_to_updated DEFAULT SYSDATETIME())`,
+      `CREATE INDEX IX_to_status ON dbo.tailoring_orders(status, due_date)`,
+      `CREATE INDEX IX_to_order_date ON dbo.tailoring_orders(order_date)`,
+      `CREATE INDEX IX_to_completed ON dbo.tailoring_orders(completed_date)`,
+
+      `CREATE TABLE dbo.tailoring_fabric_lines (
+         id INT IDENTITY(1,1) CONSTRAINT PK_tfl PRIMARY KEY,
+         order_id INT NOT NULL CONSTRAINT FK_tfl_order REFERENCES dbo.tailoring_orders(id),
+         fabric_id INT NOT NULL CONSTRAINT FK_tfl_fabric REFERENCES dbo.fabrics(id),
+         qty BIGINT NOT NULL CONSTRAINT CK_tfl_qty CHECK (qty > 0),
+         state VARCHAR(10) NOT NULL CONSTRAINT CK_tfl_state CHECK (state IN ('RESERVED','CONSUMED','RETURNED','WASTED','RELEASED')),
+         unit_cost BIGINT NULL,
+         cost BIGINT NULL,
+         consumed_date DATE NULL)`,
+      `CREATE INDEX IX_tfl_order ON dbo.tailoring_fabric_lines(order_id)`,
+      `CREATE INDEX IX_tfl_fabric ON dbo.tailoring_fabric_lines(fabric_id, state) INCLUDE (qty)`,
+
+      `CREATE TABLE dbo.tailoring_entries (
+         id INT IDENTITY(1,1) CONSTRAINT PK_tailoring_entries PRIMARY KEY,
+         order_id INT NOT NULL CONSTRAINT FK_te_order REFERENCES dbo.tailoring_orders(id),
+         business_date DATE NOT NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_te_created DEFAULT SYSDATETIME(),
+         kind VARCHAR(15) NOT NULL CONSTRAINT CK_te_kind CHECK (kind IN ('RECOGNITION','ADJUSTMENT','CANCEL_LOSS')),
+         revenue BIGINT NOT NULL,
+         fabric_cost BIGINT NOT NULL,
+         tailoring_cost BIGINT NOT NULL,
+         profit BIGINT NOT NULL,
+         note NVARCHAR(500) NULL,
+         CONSTRAINT CK_te_profit CHECK (profit = revenue - fabric_cost - tailoring_cost))`,
+      `CREATE INDEX IX_te_date ON dbo.tailoring_entries(business_date) INCLUDE (kind, order_id, revenue, fabric_cost, tailoring_cost, profit)`,
+      `CREATE INDEX IX_te_order ON dbo.tailoring_entries(order_id)`,
+      `CREATE UNIQUE INDEX UX_te_recognition ON dbo.tailoring_entries(order_id) WHERE kind = 'RECOGNITION'`,
+
+      `CREATE TABLE dbo.tailoring_payments (
+         id INT IDENTITY(1,1) CONSTRAINT PK_tailoring_payments PRIMARY KEY,
+         order_id INT NOT NULL CONSTRAINT FK_tp_order REFERENCES dbo.tailoring_orders(id),
+         business_date DATE NOT NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_tp_created DEFAULT SYSDATETIME(),
+         kind VARCHAR(10) NOT NULL CONSTRAINT CK_tp_kind CHECK (kind IN ('DEPOSIT','PAYMENT','REFUND')),
+         amount BIGINT NOT NULL CONSTRAINT CK_tp_amount CHECK (amount <> 0),
+         note NVARCHAR(500) NULL)`,
+      `CREATE INDEX IX_tp_order ON dbo.tailoring_payments(order_id)`,
+      `CREATE INDEX IX_tp_date ON dbo.tailoring_payments(business_date) INCLUDE (amount)`,
+
+      // ---------------------------------------------------------------- expenses
+      `CREATE TABLE dbo.expense_categories (
+         id INT IDENTITY(1,1) CONSTRAINT PK_expense_categories PRIMARY KEY,
+         name NVARCHAR(100) NOT NULL CONSTRAINT UQ_expense_categories_name UNIQUE,
+         is_system BIT NOT NULL CONSTRAINT DF_ec_sys DEFAULT 0,
+         is_archived BIT NOT NULL CONSTRAINT DF_ec_arch DEFAULT 0)`,
+      `CREATE TABLE dbo.expenses (
+         id INT IDENTITY(1,1) CONSTRAINT PK_expenses PRIMARY KEY,
+         expense_no AS ('E-' + RIGHT('000000' + CAST(id AS VARCHAR(10)), 6)) PERSISTED,
+         category_id INT NOT NULL CONSTRAINT FK_expenses_cat REFERENCES dbo.expense_categories(id),
+         name NVARCHAR(150) NOT NULL,
+         amount BIGINT NOT NULL CONSTRAINT CK_expenses_amount CHECK (amount <> 0),
+         business_date DATE NOT NULL,
+         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_expenses_created DEFAULT SYSDATETIME(),
+         reversal_of_id INT NULL CONSTRAINT FK_expenses_rev REFERENCES dbo.expenses(id),
+         reversed_by_id INT NULL CONSTRAINT FK_expenses_revby REFERENCES dbo.expenses(id),
+         reversal_reason NVARCHAR(500) NULL,
+         notes NVARCHAR(1000) NULL)`,
+      `CREATE INDEX IX_expenses_date ON dbo.expenses(business_date) INCLUDE (amount, category_id)`,
+      `CREATE INDEX IX_expenses_cat ON dbo.expenses(category_id, business_date)`,
+      `CREATE UNIQUE INDEX UX_expenses_reversal ON dbo.expenses(reversal_of_id) WHERE reversal_of_id IS NOT NULL`,
+
+      // ---------------------------------------------------------------- audit
+      `CREATE TABLE dbo.audit_log (
+         id BIGINT IDENTITY(1,1) CONSTRAINT PK_audit_log PRIMARY KEY,
+         at DATETIME2(0) NOT NULL CONSTRAINT DF_audit_at DEFAULT SYSDATETIME(),
+         action VARCHAR(40) NOT NULL,
+         entity VARCHAR(40) NOT NULL,
+         entity_id INT NULL,
+         details NVARCHAR(MAX) NULL)`,
+      `CREATE INDEX IX_audit_entity ON dbo.audit_log(entity, entity_id)`,
+
+      // ---------------------------------------------------------------- protection triggers
+      ...ledgerLock('stock_movements', 'حركة المخزون'),
+      ...ledgerLock('sale_lines', 'بند فاتورة البيع'),
+      ...ledgerLock('purchase_lines', 'بند فاتورة الشراء'),
+      ...ledgerLock('tailoring_entries', 'القيد المالي لطلب التفصيل'),
+      ...ledgerLock('tailoring_payments', 'دفعة العميل'),
+      ...ledgerLock('audit_log', 'سجل المراجعة'),
+      ...documentLock('sales', 'فاتورة البيع', ['business_date', 'revenue', 'cost', 'profit', 'total_qty', 'reversal_of_id', 'customer_id']),
+      ...documentLock('purchases', 'فاتورة الشراء', ['business_date', 'total', 'total_qty', 'reversal_of_id', 'supplier_id']),
+      ...documentLock('expenses', 'المصروف', ['business_date', 'amount', 'category_id', 'reversal_of_id']),
+
+      `CREATE TRIGGER dbo.trg_tailoring_orders_no_delete ON dbo.tailoring_orders INSTEAD OF DELETE AS
+       BEGIN SET NOCOUNT ON; ${T('لا يمكن حذف طلب تفصيل. استخدم إلغاء الطلب.')} END`,
+      `CREATE TRIGGER dbo.trg_tailoring_orders_guard ON dbo.tailoring_orders AFTER UPDATE AS
+       BEGIN
+         SET NOCOUNT ON;
+         IF EXISTS (SELECT 1 FROM inserted i JOIN deleted d ON d.id = i.id
+                    WHERE d.status IN ('COMPLETED','DELIVERED','CANCELLED')
+                      AND (i.suit_price <> d.suit_price OR i.tailor_fee <> d.tailor_fee OR i.extra_costs <> d.extra_costs
+                           OR i.fabric_source <> d.fabric_source
+                           OR ISNULL(i.completed_date,'19000101') <> ISNULL(d.completed_date,'19000101')
+                           OR (d.status = 'CANCELLED' AND i.status <> 'CANCELLED')
+                           OR (d.status IN ('COMPLETED','DELIVERED') AND i.status NOT IN ('COMPLETED','DELIVERED'))))
+           ${T('لا يمكن تعديل البيانات المالية لطلب مكتمل أو ملغي. استخدم قيد تسوية.')}
+       END`,
+      `CREATE TRIGGER dbo.trg_tfl_no_delete ON dbo.tailoring_fabric_lines INSTEAD OF DELETE AS
+       BEGIN SET NOCOUNT ON; ${T('لا يمكن حذف بند قماش من طلب تفصيل.')} END`,
+      `CREATE TRIGGER dbo.trg_tfl_guard ON dbo.tailoring_fabric_lines AFTER UPDATE AS
+       BEGIN
+         SET NOCOUNT ON;
+         IF EXISTS (SELECT 1 FROM inserted i JOIN deleted d ON d.id = i.id
+                    WHERE i.fabric_id <> d.fabric_id OR i.qty <> d.qty OR i.order_id <> d.order_id
+                       OR (d.cost IS NOT NULL AND (i.cost IS NULL OR i.cost <> d.cost))
+                       OR (d.state = 'RESERVED' AND i.state NOT IN ('RESERVED','CONSUMED','RELEASED'))
+                       OR (d.state = 'CONSUMED' AND i.state NOT IN ('CONSUMED','RETURNED','WASTED'))
+                       OR (d.state IN ('RETURNED','WASTED','RELEASED') AND i.state <> d.state))
+           ${T('تعديل غير مسموح على بند القماش.')}
+       END`,
+
+      // ---------------------------------------------------------------- seed data
+      `INSERT INTO dbo.expense_categories(name, is_system) VALUES
+         (N'إيجار',1),(N'كهرباء',1),(N'مواصلات',1),(N'مرتبات',1),(N'صيانة',1),(N'مصروفات أخرى',1)`,
+      `INSERT INTO dbo.settings(k, v) VALUES
+         (N'shop_name', N'المصطفى للأقمشة والتفصيل'),
+         (N'week_start', N'6'),
+         (N'currency', N'EGP')`
+    ]
+  }
+]
+
+export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
+
+export async function migrate(db: Database): Promise<{ applied: number[] }> {
+  await db.exec(`IF OBJECT_ID('dbo.schema_migrations') IS NULL
+    CREATE TABLE dbo.schema_migrations (
+      version INT NOT NULL CONSTRAINT PK_schema_migrations PRIMARY KEY,
+      name NVARCHAR(200) NOT NULL,
+      applied_at DATETIME2(0) NOT NULL CONSTRAINT DF_sm_applied DEFAULT SYSDATETIME())`)
+  const done = new Set((await db.query<{ version: number }>('SELECT version FROM dbo.schema_migrations')).map((r) => r.version))
+  const applied: number[] = []
+  for (const m of MIGRATIONS) {
+    if (done.has(m.version)) continue
+    await db.tx(async (q) => {
+      for (const batch of m.batches) await q.exec(batch)
+      await q.exec('INSERT INTO dbo.schema_migrations(version, name) VALUES (@v, @n)', { v: m.version, n: m.name })
+    })
+    applied.push(m.version)
+  }
+  return { applied }
+}

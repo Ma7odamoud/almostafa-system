@@ -1,0 +1,120 @@
+@import 'tailwindcss';
+@import '@fontsource/cairo/400.css';
+@import '@fontsource/cairo/500.css';
+@import '@fontsource/cairo/600.css';
+@import '@fontsource/cairo/700.css';
+
+@theme {
+  --font-sans: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
+  --color-ink-50: #f4f6fa;
+  --color-ink-100: #e9edf4;
+  --color-ink-200: #d5dce8;
+  --color-ink-300: #b3bfd2;
+  --color-ink-400: #8090aa;
+  --color-ink-500: #5d6c86;
+  --color-ink-600: #45526a;
+  --color-ink-700: #313c50;
+  --color-ink-800: #1c2638;
+  --color-ink-900: #0f1a2b;
+  --color-brand-50: #fbf7ec;
+  --color-brand-100: #f4ead0;
+  --color-brand-300: #e0c37f;
+  --color-brand-500: #c39a3f;
+  --color-brand-600: #a67f2c;
+  --color-brand-700: #7f611f;
+  --color-navy-600: #1f3a5f;
+  --color-navy-700: #18304f;
+  --color-navy-800: #12243d;
+  --color-navy-900: #0c1a2e;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-ink-50);
+  color: var(--color-ink-800);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* numbers always read left-to-right with aligned digits */
+.num {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+input[type='date'] {
+  direction: rtl;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-ink-200);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-ink-300);
+}
+
+.tbl {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.tbl th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-ink-50);
+  color: var(--color-ink-500);
+  font-weight: 600;
+  font-size: 12px;
+  text-align: right;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--color-ink-200);
+  white-space: nowrap;
+}
+.tbl td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--color-ink-100);
+  vertical-align: middle;
+}
+.tbl tbody tr:hover td {
+  background: #f8fafc;
+}
+.tbl tbody tr.clickable {
+  cursor: pointer;
+}
+.tbl tfoot td {
+  background: var(--color-ink-50);
+  font-weight: 700;
+  border-top: 1px solid var(--color-ink-200);
+  padding: 9px 12px;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.toast-in {
+  animation: toast-in 0.18s ease-out;
+}

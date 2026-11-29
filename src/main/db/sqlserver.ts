@@ -1,0 +1,238 @@
+/**
+ * Thin, typed access layer over Microsoft SQL Server (mssql + msnodesqlv8 / ODBC Driver 18).
+ * - Named parameters: `@name` in SQL, values in a plain object.
+ * - Numeric columns (BIGINT/INT/…) are returned as JS numbers (all values are safe integers).
+ * - `tx()` runs a callback inside a single SQL transaction: everything commits or everything rolls back.
+ */
+import sql from 'mssql/msnodesqlv8'
+
+export type ParamValue = string | number | boolean | null | undefined
+export type Params = Record<string, ParamValue>
+
+export interface DbConfig {
+  server: string
+  database: string
+  driver?: string
+}
+
+export interface Queryable {
+  query<T = Record<string, unknown>>(text: string, params?: Params): Promise<T[]>
+  one<T = Record<string, unknown>>(text: string, params?: Params): Promise<T | undefined>
+  multi(text: string, params?: Params): Promise<Record<string, unknown>[][]>
+  exec(text: string, params?: Params): Promise<number>
+}
+
+/** Error raised for business-rule violations; message is shown to the user as-is (Arabic). */
+export class AppError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AppError'
+  }
+}
+
+const NUMERIC_TYPES = new Set(['BigInt', 'Int', 'SmallInt', 'TinyInt', 'Decimal', 'Numeric', 'Money', 'SmallMoney', 'Float', 'Real'])
+
+function bind(req: sql.Request, params?: Params): void {
+  if (!params) return
+  for (const [k, v] of Object.entries(params)) {
+    if (v === null || v === undefined) req.input(k, sql.NVarChar(sql.MAX), null)
+    else if (typeof v === 'number') {
+      if (!Number.isSafeInteger(v)) throw new AppError(`قيمة رقمية غير صالحة للحقل ${k}`)
+      req.input(k, sql.BigInt, v)
+    } else if (typeof v === 'boolean') req.input(k, sql.Bit, v)
+    else req.input(k, sql.NVarChar(sql.MAX), v)
+  }
+}
+
+function normalize(rs: sql.IRecordSet<Record<string, unknown>>): Record<string, unknown>[] {
+  const cols = rs.columns as unknown as Record<string, { type?: { declaration?: string; name?: string } }>
+  const numeric: string[] = []
+  for (const [name, meta] of Object.entries(cols ?? {})) {
+    const t = meta?.type as unknown as { name?: string } | undefined
+    const tn = t?.name ?? (meta?.type as unknown as { declaration?: string })?.declaration ?? ''
+    if (NUMERIC_TYPES.has(tn) || /int|decimal|numeric|money|float|real/i.test(tn)) numeric.push(name)
+  }
+  if (numeric.length === 0) return [...rs]
+  return rs.map((row) => {
+    const out = { ...row }
+    for (const c of numeric) {
+      const v = out[c]
+      if (typeof v === 'string') out[c] = Number(v)
+      else if (typeof v === 'bigint') out[c] = Number(v)
+    }
+    return out
+  })
+}
+
+/** Translate SQL Server errors into friendly Arabic messages. */
+export function translateSqlError(e: unknown): Error {
+  if (e instanceof AppError) return e
+  const err = e as { number?: number; message?: string; originalError?: { info?: { number?: number; message?: string } } }
+  const num = err.number ?? err.originalError?.info?.number
+  const msg = err.message ?? String(e)
+  if (num !== undefined && num >= 50000) return new AppError(msg.replace(/^.*\]\s*/, ''))
+  if (num === 2627 || num === 2601 || /duplicate key|UNIQUE KEY/i.test(msg)) {
+    if (/sku/i.test(msg)) return new AppError('كود الصنف مستخدم بالفعل لصنف آخر')
+    if (/name/i.test(msg)) return new AppError('الاسم مستخدم بالفعل')
+    if (/reversal/i.test(msg)) return new AppError('تم إلغاء هذه العملية من قبل')
+    if (/recognition/i.test(msg)) return new AppError('تم احتساب ربح هذا الطلب من قبل')
+    return new AppError('القيمة مكررة ومسجلة من قبل')
+  }
+  if (num === 547 || /CHECK constraint|FOREIGN KEY|REFERENCE constraint/i.test(msg)) {
+    if (/REFERENCE|FOREIGN/i.test(msg)) return new AppError('لا يمكن تنفيذ العملية لأن هذا السجل مرتبط بعمليات أخرى')
+    if (/fabrics_stock/i.test(msg)) return new AppError('الكمية غير متاحة في المخزون')
+    return new AppError('البيانات المدخلة غير صالحة (قيمة سالبة أو صفر أو غير متسقة)')
+  }
+  if (/50\d{3}/.test(String(num))) return new AppError(msg)
+  return e instanceof Error ? e : new Error(msg)
+}
+
+class Runner implements Queryable {
+  constructor(protected target: () => sql.ConnectionPool | sql.Transaction) {}
+
+  protected request(): sql.Request {
+    return new sql.Request(this.target() as sql.ConnectionPool)
+  }
+
+  async query<T = Record<string, unknown>>(text: string, params?: Params): Promise<T[]> {
+    const req = this.request()
+    bind(req, params)
+    try {
+      const r = await req.query(text)
+      return (r.recordset ? normalize(r.recordset) : []) as T[]
+    } catch (e) {
+      throw translateSqlError(e)
+    }
+  }
+
+  async one<T = Record<string, unknown>>(text: string, params?: Params): Promise<T | undefined> {
+    const rows = await this.query<T>(text, params)
+    return rows[0]
+  }
+
+  async multi(text: string, params?: Params): Promise<Record<string, unknown>[][]> {
+    const req = this.request()
+    bind(req, params)
+    try {
+      const r = await req.query(text)
+      const sets = (r.recordsets ?? []) as unknown as sql.IRecordSet<Record<string, unknown>>[]
+      return sets.map(normalize)
+    } catch (e) {
+      throw translateSqlError(e)
+    }
+  }
+
+  async exec(text: string, params?: Params): Promise<number> {
+    const req = this.request()
+    bind(req, params)
+    try {
+      const r = await req.query(text)
+      return r.rowsAffected.reduce((a, b) => a + b, 0)
+    } catch (e) {
+      throw translateSqlError(e)
+    }
+  }
+}
+
+export function connectionString(cfg: DbConfig, database?: string): string {
+  const driver = cfg.driver ?? 'ODBC Driver 18 for SQL Server'
+  return `Driver={${driver}};Server=${cfg.server};Database=${database ?? cfg.database};Trusted_Connection=yes;TrustServerCertificate=yes;`
+}
+
+async function openPool(cfg: DbConfig, database?: string): Promise<sql.ConnectionPool> {
+  const pool = new sql.ConnectionPool({
+    connectionString: connectionString(cfg, database),
+    connectionTimeout: 10000,
+    requestTimeout: 300000,
+    pool: { min: 0, max: 5, idleTimeoutMillis: 60000 },
+    options: { useUTC: false }
+  } as unknown as sql.config)
+  try {
+    await pool.connect()
+  } catch (e) {
+    const msg = (e as Error).message
+    throw new AppError(`تعذر الاتصال بخادم SQL Server (${cfg.server}): ${msg}`)
+  }
+  return pool
+}
+
+/** Run a statement against `master` (create / backup / restore database). */
+export async function withMaster<T>(cfg: DbConfig, fn: (q: Queryable) => Promise<T>): Promise<T> {
+  const pool = await openPool(cfg, 'master')
+  try {
+    return await fn(new Runner(() => pool))
+  } finally {
+    await pool.close()
+  }
+}
+
+export class Database extends Runner {
+  private pool!: sql.ConnectionPool
+  /** Serializes write transactions inside this process (single-user desktop app). */
+  private chain: Promise<unknown> = Promise.resolve()
+
+  private constructor(readonly config: DbConfig) {
+    super(() => this.pool)
+  }
+
+  /** Connects, creating the database if it does not exist yet. */
+  static async open(cfg: DbConfig): Promise<Database> {
+    if (!/^[A-Za-z0-9_]+$/.test(cfg.database)) throw new AppError('اسم قاعدة البيانات غير صالح')
+    await withMaster(cfg, async (m) => {
+      await m.exec(
+        `IF DB_ID(@db) IS NULL
+         BEGIN
+           EXEC('CREATE DATABASE [' + @db + ']');
+           EXEC('ALTER DATABASE [' + @db + '] SET RECOVERY SIMPLE');
+         END`,
+        { db: cfg.database }
+      )
+      await m.exec(
+        `IF (SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = @db) = 0
+           EXEC('ALTER DATABASE [' + @db + '] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE')`,
+        { db: cfg.database }
+      )
+    })
+    const db = new Database(cfg)
+    db.pool = await openPool(cfg)
+    return db
+  }
+
+  async close(): Promise<void> {
+    await this.chain.catch(() => undefined)
+    if (this.pool?.connected) await this.pool.close()
+  }
+
+  async reopen(): Promise<void> {
+    if (this.pool?.connected) await this.pool.close()
+    this.pool = await openPool(this.config)
+  }
+
+  /** Execute `fn` atomically. Any thrown error rolls back every statement made through `q`. */
+  tx<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const t = new sql.Transaction(this.pool)
+      await t.begin(sql.ISOLATION_LEVEL.READ_COMMITTED)
+      let done = false
+      t.on('rollback', () => (done = true))
+      try {
+        const result = await fn(new Runner(() => t))
+        await t.commit()
+        done = true
+        return result
+      } catch (e) {
+        if (!done) {
+          try {
+            await t.rollback()
+          } catch {
+            /* already rolled back by SQL Server (XACT_ABORT) */
+          }
+        }
+        throw translateSqlError(e)
+      }
+    }
+    const p = this.chain.then(run, run)
+    this.chain = p.catch(() => undefined)
+    return p
+  }
+}
