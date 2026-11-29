@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import { withMaster, type DbConfig } from './db/sqlserver'
+import type { GDriveSettings } from './cloud/service'
 
 export interface AppConfig extends DbConfig {
   backupDir: string
@@ -9,6 +10,8 @@ export interface AppConfig extends DbConfig {
   keepAuto: number
   /** hours between automatic backups while data changes */
   autoBackupHours: number
+  /** Google Drive cloud backup (OAuth client of the shop owner's own Google Cloud project) */
+  gdrive?: GDriveSettings
 }
 
 const DEFAULTS: AppConfig = {
@@ -46,8 +49,8 @@ export function saveConfig(cfg: AppConfig): void {
   if (DB_OVERRIDE) return
   const p = configPath()
   mkdirSync(dirname(p), { recursive: true })
-  const { server, database, backupDir, mirrorDir, keepAuto, autoBackupHours } = cfg
-  writeFileSync(p, JSON.stringify({ server, database, backupDir, mirrorDir, keepAuto, autoBackupHours }, null, 2), 'utf8')
+  const { server, database, backupDir, mirrorDir, keepAuto, autoBackupHours, gdrive } = cfg
+  writeFileSync(p, JSON.stringify({ server, database, backupDir, mirrorDir, keepAuto, autoBackupHours, gdrive }, null, 2), 'utf8')
 }
 
 /** First run: find a reachable local SQL Server instance. */

@@ -7,20 +7,25 @@ Design, schema and accounting rules: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run
 
+**Easiest:** double-click `start-app.cmd` (installs and builds on first use, then opens the app).
+
+From PowerShell, use `npm.cmd` — Windows' default script policy blocks the plain `npm` command there:
+
 ```powershell
-npm install
-node node_modules/electron/install.js   # only if npm's script policy skipped Electron's download
-npm run build
-npm start                                # real data → database AlmostafaStore (created on first run)
+npm.cmd install
+node node_modules/electron/install.js
+npm.cmd run build
+npm.cmd start
 ```
 
-Development with hot reload: `npm run dev`.
+The real data lives in the SQL Server database `AlmostafaStore`, created on first run.
+Development with hot reload: `npm.cmd run dev`.
 
 ### Demo / QA (never touches the real database)
 
 ```powershell
-npx tsx scripts/seed-demo.ts                       # builds AlmostafaStore_Demo with 60 days of sample activity
-$env:ALMOSTAFA_DB='AlmostafaStore_Demo'; npm start # run the app on the demo database
+npx.cmd tsx scripts/seed-demo.ts                       # builds AlmostafaStore_Demo with 60 days of sample activity
+$env:ALMOSTAFA_DB='AlmostafaStore_Demo'; npm.cmd start # run the app on the demo database
 ```
 
 `ALMOSTAFA_SHOTS=<folder>` makes the app screenshot every screen to PNG and quit (UI QA).
@@ -28,7 +33,7 @@ $env:ALMOSTAFA_DB='AlmostafaStore_Demo'; npm start # run the app on the demo dat
 ## Tests
 
 ```powershell
-npm test
+npm.cmd test
 ```
 
 Runs against a throwaway `AlmostafaStore_Test` database on the same SQL Server instance: the 14 required

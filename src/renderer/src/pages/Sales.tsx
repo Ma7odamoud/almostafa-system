@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus, Search, Trash2, Undo2 } from 'lucide-react'
+import { Plus, Printer, Search, Trash2, Undo2 } from 'lucide-react'
 import type { Fabric, Lookup, Paged, Sale } from '@shared/types'
 import { formatEGP, formatMeters, lineAmount, parseEGP, parseMeters, percent, toInputEGP, wacIssueCost } from '@shared/money'
 import { today } from '@shared/dates'
@@ -88,10 +88,19 @@ function SaleForm({ onSaved }: { onSaved: (id: number) => void }) {
   return (
     <Card title="فاتورة بيع جديدة" className="mb-5">
       <div key={formKey}>
-        <table className="tbl">
+        <table className="tbl table-fixed">
+          <colgroup>
+            <col className="w-[30%]" />
+            <col className="w-[12%]" />
+            <col className="w-[14%]" />
+            <col className="w-[14%]" />
+            <col className="w-[13%]" />
+            <col className="w-[13%]" />
+            <col className="w-[4%]" />
+          </colgroup>
           <thead>
             <tr>
-              <th className="w-[34%]">القماش</th>
+              <th>القماش</th>
               <th>الكمية (متر)</th>
               <th>سعر بيع المتر</th>
               <th>الإجمالي</th>
@@ -125,9 +134,9 @@ function SaleForm({ onSaved }: { onSaved: (id: number) => void }) {
                   <td>
                     <NumInput suffix="ج.م" value={l.price} onChange={(e) => upd(l.key, { price: e.target.value })} />
                   </td>
-                  <td><Money v={p?.revenue ?? 0} /></td>
-                  <td className="text-ink-500"><Money v={p?.cost ?? 0} /></td>
-                  <td>
+                  <td className="cell-num" title={formatEGP(p?.revenue ?? 0)}><Money v={p?.revenue ?? 0} /></td>
+                  <td className="cell-num text-ink-500" title={formatEGP(p?.cost ?? 0)}><Money v={p?.cost ?? 0} /></td>
+                  <td className="cell-num" title={formatEGP(p?.profit ?? 0)}>
                     <Money v={p?.profit ?? 0} colored />
                     {p && p.profit < 0 && <div className="text-xs text-red-600">بيع أقل من التكلفة</div>}
                   </td>
@@ -145,11 +154,14 @@ function SaleForm({ onSaved }: { onSaved: (id: number) => void }) {
                   سطر آخر
                 </Button>
               </td>
-              <td><Meters v={tot.q} /></td>
+              <td className="cell-num"><Meters v={tot.q} /></td>
               <td></td>
-              <td><Money v={tot.r} /></td>
-              <td><Money v={tot.c} /></td>
-              <td><Money v={tot.r - tot.c} colored /> <span className="text-xs text-ink-400">{percent(tot.r - tot.c, tot.r)}</span></td>
+              <td className="cell-num" title={formatEGP(tot.r)}><Money v={tot.r} /></td>
+              <td className="cell-num" title={formatEGP(tot.c)}><Money v={tot.c} /></td>
+              <td className="cell-num" title={`${formatEGP(tot.r - tot.c)} (${percent(tot.r - tot.c, tot.r)})`}>
+                <Money v={tot.r - tot.c} colored />
+                <div className="text-xs font-normal text-ink-400">هامش {percent(tot.r - tot.c, tot.r)}</div>
+              </td>
               <td></td>
             </tr>
           </tfoot>
@@ -169,8 +181,8 @@ function SaleForm({ onSaved }: { onSaved: (id: number) => void }) {
           </Field>
           <div className="flex items-end gap-2">
             <Button onClick={reset}>مسح</Button>
-            <Button variant="primary" className="flex-1" loading={busy} onClick={save}>
-              حفظ الفاتورة ({formatEGP(tot.r)})
+            <Button variant="primary" className="flex-1 whitespace-nowrap" loading={busy} onClick={save}>
+              حفظ الفاتورة
             </Button>
           </div>
         </div>
@@ -282,10 +294,24 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
   const [date, setDate] = useState(today())
   const { confirm } = useUi()
   const { busy, run } = useAction()
+  const { busy: printing, run: print } = useAction()
   if (!s) return null
   const canReverse = !s.reversal_of_id && !s.reversed_by_id
   return (
-    <Modal open onClose={onClose} title={`فاتورة بيع ${s.invoice_no}`} width="max-w-3xl">
+    <Modal
+      open
+      onClose={onClose}
+      title={`فاتورة بيع ${s.invoice_no}`}
+      width="max-w-3xl"
+      footer={
+        <>
+          <Button onClick={onClose}>إغلاق</Button>
+          <Button variant="primary" icon={<Printer className="size-4" />} loading={printing} onClick={() => print(async () => api('sales.print', s.id))}>
+            طباعة الفاتورة
+          </Button>
+        </>
+      }
+    >
       <div className="mb-3 grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
         <div>التاريخ: <b className="num">{s.business_date}</b></div>
         <div>وقت التسجيل: <b className="num">{s.created_at}</b></div>

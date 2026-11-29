@@ -118,3 +118,10 @@ input[type='date'] {
 .toast-in {
   animation: toast-in 0.18s ease-out;
 }
+
+/* fixed-width numeric cells: long numbers never push the layout, full value in the tooltip */
+.cell-num {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

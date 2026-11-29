@@ -3,6 +3,7 @@ import { DatabaseBackup, FolderOpen, HardDriveDownload, RotateCcw, ShieldCheck }
 import type { AppStatus, BackupInfo, HealthReport } from '@shared/types'
 import { api, notifyChanged, useAsync } from '../lib/api'
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Loading, Notice, PageHeader, useAction, useUi } from '../components/ui'
+import { CloudBackup } from './CloudBackup'
 
 const KIND: Record<BackupInfo['kind'], { label: string; tone: 'gray' | 'navy' | 'amber' | 'blue' }> = {
   AUTO: { label: 'تلقائية', tone: 'gray' },
@@ -61,6 +62,7 @@ export function Backup() {
           </>
         }
       />
+      <CloudBackup />
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card title="النسخ المحفوظة" className="xl:col-span-2" pad={false}>
           {list.error && <ErrorBox>{list.error}</ErrorBox>}

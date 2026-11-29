@@ -33,7 +33,7 @@ export function Dashboard() {
         />
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-4 xl:grid-cols-4">
+      <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5">
         <Stat label="قيمة مخزون القماش (بالتكلفة)" value={formatEGP(data.inventory.totalValue)} icon={<Boxes className="size-4" />} sub={`${data.inventory.fabricCount} صنف`} />
         <Stat
           label="إجمالي الأمتار في المخزن"
@@ -42,7 +42,8 @@ export function Dashboard() {
           sub={data.inventory.reservedQty ? `منها ${formatMeters(data.inventory.reservedQty)} محجوزة للتفصيل` : 'لا توجد كميات محجوزة'}
         />
         <Stat label="إيرادات الشهر" value={formatEGP(m.totalRevenue)} sub={`من ${formatDateAr(m.from)}`} />
-        <Stat label="صافي ربح الشهر" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} sub={`مصروفات ${formatEGP(m.expenses)}`} />
+        <Stat label="مصروفات الشهر" value={formatEGP(m.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`} />
+        <Stat label="صافي ربح الشهر" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} icon={<TrendingUp className="size-4" />} sub="إيرادات الشهر − التكاليف − المصروفات" />
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">

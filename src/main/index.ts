@@ -6,6 +6,9 @@ import { detectServer, loadConfig, saveConfig, type AppConfig } from './config'
 import { collectReport, exportExcel, exportPdf, type ReportExportInput } from './exporter'
 import { SCHEMA_VERSION } from './db/schema'
 import { createServices, type Services } from './services'
+import { CloudBackupService } from './cloud/service'
+import { invoiceHtml, printHtml } from './printing'
+import { resetAllData } from './reset'
 
 let services: Services | null = null
 let connectError: string | null = null
@@ -52,6 +55,7 @@ async function startupBackup(): Promise<void> {
   } catch (e) {
     log('startup backup failed', (e as Error).message)
   }
+  await dailyCloud()
 }
 
 setInterval(
@@ -73,6 +77,38 @@ function need(): Services {
   if (!services) throw new Error(connectError ?? 'لا يوجد اتصال بقاعدة البيانات')
   return services
 }
+
+// ---------------------------------------------------------------- Google Drive cloud backup
+let cloud: CloudBackupService | null = null
+function getCloud(): CloudBackupService {
+  if (!cloud)
+    cloud = new CloudBackupService(
+      () => config.gdrive,
+      (g) => {
+        config = { ...config, gdrive: g }
+        saveConfig(config)
+      },
+      app.getPath('userData'),
+      (kind) => need().backup.backup(kind),
+      async (path) => {
+        await need().backup.restore(path)
+        await connect() // re-run migrations & reload settings on the restored database
+      },
+      () => config.backupDir,
+      () => config.database
+    )
+  return cloud
+}
+
+async function dailyCloud(): Promise<void> {
+  if (!services) return
+  try {
+    if (await getCloud().maybeDaily()) log('daily cloud backup uploaded')
+  } catch (e) {
+    log('daily cloud backup failed', (e as Error).message)
+  }
+}
+setInterval(() => void dailyCloud(), 60 * 60_000)
 
 async function status(): Promise<AppStatus> {
   let lastBackup: string | null = null
@@ -149,6 +185,18 @@ const handlers: Record<string, Handler> = {
   'sales.create': (a) => need().sales.create(a),
   'sales.reverse': (a) => need().sales.reverse(a),
   'sales.get': (id: number) => need().sales.get(id),
+  'sales.print': async (id: number) => {
+    const s = need()
+    const sale = await s.sales.get(id)
+    return printHtml(
+      invoiceHtml(sale, {
+        name: s.settings.get('shop_name'),
+        phone: s.settings.get('shop_phone'),
+        address: s.settings.get('shop_address'),
+        footer: s.settings.get('invoice_footer')
+      })
+    )
+  },
   'sales.list': (a) => need().sales.list(a ?? {}),
   // tailoring
   'tailoring.save': (a) => need().tailoring.save(a),
@@ -225,10 +273,30 @@ const handlers: Record<string, Handler> = {
     return status()
   },
   'backup.openFolder': async () => shell.openPath(config.backupDir),
-  'health.check': (deep?: boolean) => need().health.check(!!deep)
+  'health.check': (deep?: boolean) => need().health.check(!!deep),
+  'system.reset': async (a: { keepCatalog: boolean; confirm: string }) => {
+    const res = await resetAllData(need(), config, { keepCatalog: !!a.keepCatalog, confirm: String(a.confirm ?? '') })
+    await connect()
+    if (!services) throw new Error(`تم المسح لكن تعذر الاتصال بقاعدة البيانات الجديدة: ${connectError}`)
+    return res
+  },
+  // Google Drive
+  'cloud.status': () => getCloud().status(),
+  'cloud.configure': async (a: { clientId: string; clientSecret: string }) => (getCloud().configure(a.clientId, a.clientSecret), getCloud().status()),
+  'cloud.options': async (a: { auto: boolean; keep: number }) => (getCloud().setOptions(a.auto, a.keep), getCloud().status()),
+  'cloud.link': async () => {
+    const email = await getCloud().link()
+    win?.focus()
+    void dailyCloud()
+    return email
+  },
+  'cloud.unlink': () => getCloud().unlink(),
+  'cloud.upload': () => getCloud().upload('MANUAL'),
+  'cloud.list': () => getCloud().list(),
+  'cloud.restore': (a: { id: string; name: string }) => getCloud().restore(a.id, a.name)
 }
 
-const READ_ONLY = /\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
+const READ_ONLY = /^cloud\.|\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
 
 ipcMain.handle('api', async (_e, method: string, arg: unknown) => {
   const h = handlers[method]
@@ -266,7 +334,11 @@ function createWindow(): void {
     win!.maximize()
     win!.show()
   })
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    // only the Google Cloud Console / Drive help links are opened, and in the user's own browser
+    if (/^https:\/\/(console\.cloud\.google\.com|drive\.google\.com)\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }

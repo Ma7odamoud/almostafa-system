@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Archive, ArchiveRestore, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import type { AppStatus, Lookup } from '@shared/types'
 import { api, notifyChanged, useAsync } from '../lib/api'
 import { Badge, Button, Card, Field, Input, Modal, Notice, PageHeader, Select, useAction, useUi } from '../components/ui'
@@ -41,7 +41,71 @@ export function Settings({ status, onReload }: { status: AppStatus; onReload: ()
           }}
         />
       </div>
+      <ResetData onDone={onReload} />
     </>
+  )
+}
+
+function ResetData({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [keep, setKeep] = useState(true)
+  const [word, setWord] = useState('')
+  const { busy, run } = useAction()
+  const { toast } = useUi()
+  return (
+    <Card className="mt-4 border-red-200" title={<span className="text-red-700">بدء من جديد — مسح كل البيانات</span>}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-3xl text-sm leading-7 text-ink-600">
+          يمسح كل المبيعات والمشتريات وطلبات التفصيل والمصروفات وحركات المخزون، ويبدأ البرنامج من الصفر. إعدادات المحل تبقى كما هي.
+          <br />
+          <b>قبل المسح تؤخذ نسخة احتياطية كاملة تلقائياً</b> — يمكنك الرجوع إليها من شاشة النسخ الاحتياطي لو احتجت.
+        </p>
+        <Button variant="danger" icon={<RotateCcw className="size-4" />} onClick={() => (setWord(''), setOpen(true))}>
+          مسح كل البيانات...
+        </Button>
+      </div>
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="تأكيد مسح كل البيانات"
+        width="max-w-lg"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>تراجع</Button>
+            <Button
+              variant="danger"
+              loading={busy}
+              disabled={word.trim() !== 'مسح'}
+              onClick={() =>
+                run(async () => {
+                  const r = await api<{ safetyBackup: string }>('system.reset', { keepCatalog: keep, confirm: word })
+                  setOpen(false)
+                  notifyChanged()
+                  onDone()
+                  toast(`تم مسح البيانات. نسخة الأمان محفوظة: ${r.safetyBackup.split(/[\/]/).pop()}`)
+                })
+              }
+            >
+              مسح نهائي
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4 text-sm">
+          <Notice tone="warn">لا يمكن التراجع عن هذه الخطوة إلا باستعادة نسخة الأمان التي ستؤخذ الآن.</Notice>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+            <span>
+              الاحتفاظ بقائمة الأقمشة والموردين والعملاء وأنواع الأقمشة وبنود المصروفات
+              <span className="block text-xs text-ink-400">الأرصدة تصبح صفراً وتبدأ بإدخال مشتريات أو جرد جديد</span>
+            </span>
+          </label>
+          <Field label='للتأكيد اكتب كلمة "مسح"'>
+            <Input value={word} onChange={(e) => setWord(e.target.value)} autoFocus />
+          </Field>
+        </div>
+      </Modal>
+    </Card>
   )
 }
 
@@ -49,11 +113,17 @@ function ShopSettings({ onSaved }: { onSaved: () => void }) {
   const s = useAsync(() => api<Record<string, string>>('settings.get'), [])
   const [name, setName] = useState('')
   const [week, setWeek] = useState('6')
+  const [phone, setPhone] = useState('')
+  const [address, setAddress] = useState('')
+  const [footer, setFooter] = useState('')
   const { busy, run } = useAction()
   useEffect(() => {
     if (s.data) {
       setName(s.data.shop_name ?? '')
       setWeek(s.data.week_start ?? '6')
+      setPhone(s.data.shop_phone ?? '')
+      setAddress(s.data.shop_address ?? '')
+      setFooter(s.data.invoice_footer ?? 'شكراً لتعاملكم معنا')
     }
   }, [s.data])
   return (
@@ -61,6 +131,17 @@ function ShopSettings({ onSaved }: { onSaved: () => void }) {
       <div className="flex flex-col gap-3">
         <Field label="اسم المحل (يظهر في التقارير)">
           <Input value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="تليفون المحل (يظهر في الفاتورة)">
+            <Input dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} />
+          </Field>
+          <Field label="العنوان (يظهر في الفاتورة)">
+            <Input value={address} onChange={(e) => setAddress(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="رسالة أسفل الفاتورة">
+          <Input value={footer} onChange={(e) => setFooter(e.target.value)} />
         </Field>
         <Field label="أول يوم في الأسبوع (للتقارير الأسبوعية)">
           <Select value={week} onChange={(e) => setWeek(e.target.value)}>
@@ -70,7 +151,7 @@ function ShopSettings({ onSaved }: { onSaved: () => void }) {
           </Select>
         </Field>
         <div className="text-xs text-ink-400">العملة: الجنيه المصري (ج.م)</div>
-        <Button variant="primary" loading={busy} onClick={() => run(async () => (await api('settings.set', { shop_name: name, week_start: week }), onSaved()), 'تم الحفظ')}>
+        <Button variant="primary" loading={busy} onClick={() => run(async () => (await api('settings.set', { shop_name: name, week_start: week, shop_phone: phone, shop_address: address, invoice_footer: footer }), onSaved()), 'تم الحفظ')}>
           حفظ
         </Button>
       </div>

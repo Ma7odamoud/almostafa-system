@@ -12,7 +12,9 @@ const id = z.number().int().positive()
 const optId = id.nullish()
 const money = z.number().int('المبلغ غير صحيح').min(0, 'المبلغ لا يمكن أن يكون سالباً').max(1e13)
 const positiveMoney = z.number().int('المبلغ غير صحيح').positive('المبلغ يجب أن يكون أكبر من صفر').max(1e13)
-const qty = z.number().int('الكمية غير صحيحة').positive('الكمية يجب أن تكون أكبر من صفر').max(1e9)
+const qty = z.number().int('الكمية غير صحيحة').positive('الكمية يجب أن تكون أكبر من صفر').max(1e7, 'الكمية أكبر من المعقول (الحد 100,000 متر)')
+/** price per meter: at most 1,000,000 EGP */
+const unitPrice = z.number().int('السعر غير صحيح').min(0, 'السعر لا يمكن أن يكون سالباً').max(1e8, 'سعر المتر أكبر من المعقول (الحد مليون جنيه)')
 const text = (max: number) => z.string().trim().max(max, `الحد الأقصى ${max} حرف`)
 const optText = (max: number) => text(max).nullish().transform((v) => (v ? v : null))
 const reqText = (max: number, label: string) => text(max).min(1, `${label} مطلوب`)
@@ -80,7 +82,7 @@ export const PurchaseInput = z.object({
   date,
   notes: optText(1000),
   lines: z
-    .array(z.object({ fabricId: id, qty, unitCost: money }))
+    .array(z.object({ fabricId: id, qty, unitCost: unitPrice }))
     .min(1, 'أضف صنفاً واحداً على الأقل')
 })
 export type PurchaseInput = z.input<typeof PurchaseInput>
@@ -93,7 +95,7 @@ export const SaleInput = z.object({
   customerPhone: optText(30),
   notes: optText(1000),
   lines: z
-    .array(z.object({ fabricId: id, qty, unitPrice: money }))
+    .array(z.object({ fabricId: id, qty, unitPrice }))
     .min(1, 'أضف صنفاً واحداً على الأقل')
 })
 export type SaleInput = z.input<typeof SaleInput>
