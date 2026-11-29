@@ -58,7 +58,19 @@ function FabricsTab() {
   const types = useAsync(() => api<Lookup[]>('types.list'), [])
   const list = useAsync(() => api<Fabric[]>('fabrics.list', { search: q || null, typeId: typeId ? Number(typeId) : null, includeArchived: archived }), [q, typeId, archived])
   const rows = list.data ?? []
-  const totals = useMemo(() => rows.reduce((a, f) => ({ qty: a.qty + f.stock_qty, value: a.value + f.stock_value, reserved: a.reserved + f.reserved_qty }), { qty: 0, value: 0, reserved: 0 }), [rows])
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  // only rows still visible count (search/filter may hide some picked rows)
+  const pickedRows = rows.filter((f) => picked.has(f.id))
+  const sumRows = pickedRows.length ? pickedRows : rows
+  const allPicked = rows.length > 0 && pickedRows.length === rows.length
+  const toggle = (id: number) =>
+    setPicked((p) => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  const totals = useMemo(() => sumRows.reduce((a, f) => ({ qty: a.qty + f.stock_qty, value: a.value + f.stock_value, reserved: a.reserved + f.reserved_qty }), { qty: 0, value: 0, reserved: 0 }), [sumRows])
 
   return (
     <Card pad={false}>
@@ -89,6 +101,18 @@ function FabricsTab() {
           <table className="tbl">
             <thead>
               <tr>
+                <th className="w-10">
+                  <input
+                    type="checkbox"
+                    className="size-4 cursor-pointer align-middle"
+                    title="تحديد الكل"
+                    checked={allPicked}
+                    ref={(el) => {
+                      if (el) el.indeterminate = pickedRows.length > 0 && !allPicked
+                    }}
+                    onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((f) => f.id)))}
+                  />
+                </th>
                 <th>الكود</th>
                 <th>اسم القماش</th>
                 <th>النوع</th>
@@ -103,7 +127,10 @@ function FabricsTab() {
             </thead>
             <tbody>
               {rows.map((f) => (
-                <tr key={f.id} className="clickable" onClick={() => setOpen(f.id)}>
+                <tr key={f.id} className={picked.has(f.id) ? 'clickable bg-sky-50' : 'clickable'} onClick={() => setOpen(f.id)}>
+                  <td onClick={(e) => (e.stopPropagation(), toggle(f.id))} className="cursor-pointer">
+                    <input type="checkbox" className="size-4 cursor-pointer align-middle" checked={picked.has(f.id)} onChange={() => undefined} />
+                  </td>
                   <td className="num font-semibold text-ink-500">{f.sku}</td>
                   <td className="font-semibold">{f.name}</td>
                   <td className="text-ink-500">{f.type_name ?? '—'}</td>
@@ -127,7 +154,20 @@ function FabricsTab() {
             </tbody>
             <tfoot>
               <tr>
-                <td colSpan={3}>الإجمالي ({rows.length} صنف)</td>
+                <td colSpan={4}>
+                  {pickedRows.length ? (
+                    <span className="flex items-center gap-3">
+                      <span className="text-navy-700">
+                        إجمالي المحدد ({pickedRows.length} من {rows.length} صنف)
+                      </span>
+                      <button type="button" className="text-xs font-normal text-ink-400 underline hover:text-ink-600" onClick={() => setPicked(new Set())}>
+                        إلغاء التحديد
+                      </button>
+                    </span>
+                  ) : (
+                    <>الإجمالي ({rows.length} صنف)</>
+                  )}
+                </td>
                 <td>
                   <Meters v={totals.qty} />
                 </td>
