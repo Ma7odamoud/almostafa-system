@@ -52,7 +52,12 @@ export const FabricUpdateInput = z.object({
   purchaseCost: money,
   sellPrice: money.nullish(),
   lowStockQty: z.number().int().min(0).nullish(),
-  notes: optText(1000)
+  notes: optText(1000),
+  /** new on-hand quantity (cm); omitted = unchanged */
+  stockQty: z.number().int().min(0).max(1e7, 'الحد 100,000 متر').nullish(),
+  /** reason recorded when the change is booked as a count adjustment */
+  stockReason: optText(500),
+  date: date.optional()
 })
 export type FabricUpdateInput = z.input<typeof FabricUpdateInput>
 

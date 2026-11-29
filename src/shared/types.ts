@@ -29,6 +29,8 @@ export interface Fabric {
   is_archived: boolean
   notes: string | null
   has_history: boolean
+  /** only an opening balance so far: quantity edits correct the opening, and the fabric may be deleted */
+  can_delete: boolean
   created_at: string
 }
 

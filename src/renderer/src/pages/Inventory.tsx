@@ -161,6 +161,8 @@ function FabricForm({ fabric, onClose }: { fabric?: Fabric; onClose: () => void 
     purchaseCost: toInputEGP(fabric?.last_purchase_cost),
     sellPrice: toInputEGP(fabric?.default_sell_price),
     initialQty: '',
+    stockQty: toInputMeters(fabric?.stock_qty),
+    stockReason: '',
     lowStockQty: toInputMeters(fabric?.low_stock_qty),
     notes: fabric?.notes ?? '',
     date: today()
@@ -172,6 +174,15 @@ function FabricForm({ fabric, onClose }: { fabric?: Fabric; onClose: () => void 
       return f.initialQty && f.purchaseCost ? lineAmount(parseMeters(f.initialQty), parseEGP(f.purchaseCost)) : 0
     } catch {
       return 0
+    }
+  })()
+
+  const qtyChanged = (() => {
+    if (!fabric) return false
+    try {
+      return parseMeters(f.stockQty || '0') !== fabric.stock_qty
+    } catch {
+      return false
     }
   })()
 
@@ -189,7 +200,14 @@ function FabricForm({ fabric, onClose }: { fabric?: Fabric; onClose: () => void 
         lowStockQty: f.lowStockQty ? parseMeters(f.lowStockQty, 'حد الطلب') : null,
         notes: f.notes || null
       }
-      if (fabric) await api('fabrics.update', { ...common, id: fabric.id })
+      if (fabric)
+        await api('fabrics.update', {
+          ...common,
+          id: fabric.id,
+          stockQty: qtyChanged ? parseMeters(f.stockQty || '0', 'الكمية في المخزن') : null,
+          stockReason: f.stockReason || null,
+          date: today()
+        })
       else await api('fabrics.create', { ...common, initialQty: f.initialQty ? parseMeters(f.initialQty, 'الكمية الافتتاحية') : 0, date: f.date })
       notifyChanged()
       onClose()
@@ -246,6 +264,31 @@ function FabricForm({ fabric, onClose }: { fabric?: Fabric; onClose: () => void 
             </Field>
           </>
         )}
+        {fabric && (
+          <>
+            <Field
+              label="الكمية في المخزن"
+              hint={
+                !qtyChanged
+                  ? fabric.reserved_qty
+                    ? `منها ${formatMeters(fabric.reserved_qty)} محجوزة للتفصيل`
+                    : 'عدّلها لتصحيح عدد الأمتار'
+                  : fabric.can_delete
+                    ? 'تصحيح للرصيد الافتتاحي — لا يؤثر على الأرباح'
+                    : 'الفرق يُسجل كتسوية جرد ويظهر في التقارير'
+              }
+            >
+              <NumInput suffix="متر" value={f.stockQty} onChange={set('stockQty')} />
+            </Field>
+            {qtyChanged && !fabric.can_delete ? (
+              <Field label="سبب تعديل الكمية">
+                <Input value={f.stockReason} onChange={set('stockReason')} placeholder="جرد / تالف / خطأ قياس" />
+              </Field>
+            ) : (
+              <div />
+            )}
+          </>
+        )}
         <Field label="حد الطلب (تنبيه نقص المخزون)">
           <NumInput suffix="متر" value={f.lowStockQty} onChange={set('lowStockQty')} />
         </Field>
@@ -290,7 +333,7 @@ function FabricDetail({ id, onClose }: { id: number; onClose: () => void }) {
           <Button size="sm" icon={<ArchiveRestore className="size-4" />} onClick={() => run(async () => (await api('fabrics.archive', { id, archived: false }), notifyChanged()), 'تم إلغاء الأرشفة')}>
             إلغاء الأرشفة
           </Button>
-        ) : f.has_history ? (
+        ) : !f.can_delete ? (
           <Button
             size="sm"
             variant="danger"
@@ -308,7 +351,16 @@ function FabricDetail({ id, onClose }: { id: number; onClose: () => void }) {
             variant="danger"
             icon={<Trash2 className="size-4" />}
             onClick={async () => {
-              if (await confirm({ title: 'حذف الصنف', body: `حذف "${f.name}" نهائياً؟ الصنف ليس له أي عمليات.`, confirmText: 'حذف', danger: true }))
+              if (
+                await confirm({
+                  title: 'حذف الصنف',
+                  body: f.stock_qty
+                    ? `حذف "${f.name}" نهائياً مع رصيده الافتتاحي (${formatMeters(f.stock_qty)})؟ لا يمكن التراجع.`
+                    : `حذف "${f.name}" نهائياً؟ لا يمكن التراجع.`,
+                  confirmText: 'حذف',
+                  danger: true
+                })
+              )
                 run(async () => {
                   await api('fabrics.remove', id)
                   notifyChanged()
@@ -316,10 +368,13 @@ function FabricDetail({ id, onClose }: { id: number; onClose: () => void }) {
                 }, 'تم الحذف')
             }}
           >
-            حذف
+            حذف الصنف
           </Button>
         )}
       </div>
+      {!f.is_archived && !f.can_delete && (
+        <p className="-mt-2 mb-3 text-xs text-ink-400">الصنف مرتبط بعمليات بيع أو شراء أو تفصيل، لذلك لا يُحذف — يمكن أرشفته ليختفي من شاشات البيع.</p>
+      )}
       {f.notes && <p className="mb-3 text-sm text-ink-500">ملاحظات: {f.notes}</p>}
       <h4 className="mb-2 font-bold">دفتر حركات الصنف</h4>
       <div className="rounded-lg border border-ink-200">

@@ -1,7 +1,12 @@
 import { FabricInput, FabricListInput, FabricUpdateInput, NamedInput, StockAdjustInput, ListFilterInput } from '@shared/contracts'
 import { lineAmount, wacIssueCost } from '@shared/money'
+import { today } from '@shared/dates'
 import type { Fabric, Lookup, Paged, StockMovement } from '@shared/types'
 import { AppError, type Database, type Queryable } from '../db/sqlserver'
+
+/** No movement other than the opening balance, and never used in a tailoring order. */
+const OPENING_ONLY = (fid: string) => `NOT EXISTS (SELECT 1 FROM dbo.stock_movements m WHERE m.fabric_id = ${fid} AND m.kind <> 'OPENING')
+              AND NOT EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = ${fid})`
 import { audit, lockFabric, moveStock } from '../accounting/stock'
 
 export const FABRIC_SELECT = `
@@ -14,6 +19,7 @@ export const FABRIC_SELECT = `
          f.is_archived, f.notes,
          CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.stock_movements m WHERE m.fabric_id = f.id)
                      OR EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = f.id) THEN 1 ELSE 0 END AS BIT) AS has_history,
+         CAST(CASE WHEN ${OPENING_ONLY('f.id')} THEN 1 ELSE 0 END AS BIT) AS can_delete,
          CONVERT(VARCHAR(19), f.created_at, 120) AS created_at
     FROM dbo.fabrics f
     LEFT JOIN dbo.fabric_types t ON t.id = f.type_id
@@ -89,8 +95,12 @@ export class InventoryService {
   }
 
   /**
-   * Updates descriptive data and the *reference* prices only. The stock value (and therefore the cost of
+   * Updates descriptive data and the *reference* prices. The stock value (and therefore the cost of
    * any future sale) is driven by purchases, so editing prices here never rewrites history.
+   *
+   * A changed quantity is never written over the balance; it is booked in the ledger:
+   *  - fabric with only an opening balance → an OPENING correction (a typo fix, no effect on profit);
+   *  - otherwise → a count ADJUSTMENT (shown in reports as an inventory gain/loss).
    */
   async update(input: FabricUpdateInput): Promise<Fabric> {
     const d = FabricUpdateInput.parse(input)
@@ -114,26 +124,63 @@ export class InventoryService {
         }
       )
       await audit(q, 'UPDATE', 'fabric', d.id, { before, after: d })
+      if (d.stockQty != null && d.stockQty !== (before as { stock_qty: number }).stock_qty) {
+        const ok = await q.one<{ ok: number }>(`SELECT CASE WHEN ${OPENING_ONLY('@id')} THEN 1 ELSE 0 END AS ok`, { id: d.id })
+        if (ok!.ok) await this.correctOpening(q, d.id, d.stockQty)
+        else await this.adjustIn(q, d.id, d.stockQty, d.date ?? today(), d.stockReason ?? 'تعديل الكمية من بيانات الصنف')
+      }
     })
     return this.get(d.id)
   }
 
-  /** Hard delete only for a fabric that never took part in any transaction. Otherwise → archive. */
+  /** Opening-balance typo fix: an extra OPENING movement (not part of profit), and initial_qty follows. */
+  private async correctOpening(q: Queryable, fabricId: number, newQty: number): Promise<void> {
+    const f = await lockFabric(q, fabricId)
+    const delta = newQty - f.stock_qty
+    const info = await q.one<{ d: string | null; c: number }>(
+      `SELECT (SELECT CONVERT(CHAR(10), MIN(business_date), 23) FROM dbo.stock_movements WHERE fabric_id=@id AND kind='OPENING') AS d,
+              CASE WHEN stock_qty > 0 THEN (stock_value * 100 + stock_qty / 2) / stock_qty ELSE last_purchase_cost END AS c
+         FROM dbo.fabrics WHERE id=@id`,
+      { id: fabricId }
+    )
+    await moveStock(q, {
+      fabricId,
+      kind: 'OPENING',
+      qtyDelta: delta,
+      valueDelta: delta > 0 ? lineAmount(delta, info!.c) : undefined,
+      date: info!.d ?? today(),
+      refType: 'FABRIC',
+      refId: fabricId,
+      note: 'تصحيح رصيد أول المدة'
+    })
+    await q.exec('UPDATE dbo.fabrics SET initial_qty=@n WHERE id=@id', { n: newQty, id: fabricId })
+    await audit(q, 'CORRECT_OPENING', 'fabric', fabricId, { from: f.stock_qty, to: newQty })
+  }
+
+  /**
+   * Hard delete for a fabric whose only history is its opening balance (the opening rows go with it).
+   * A fabric used in any sale, purchase, adjustment or tailoring order can only be archived.
+   */
   async remove(id: number): Promise<{ deleted: boolean; archived: boolean }> {
     return this.db.tx(async (q) => {
       const f = await lockFabric(q, id)
-      const used = await q.one<{ n: number }>(
-        `SELECT (SELECT COUNT(*) FROM dbo.stock_movements WHERE fabric_id=@id)
-              + (SELECT COUNT(*) FROM dbo.tailoring_fabric_lines WHERE fabric_id=@id)
-              + (SELECT COUNT(*) FROM dbo.sale_lines WHERE fabric_id=@id)
-              + (SELECT COUNT(*) FROM dbo.purchase_lines WHERE fabric_id=@id) AS n`,
+      const ok = await q.one<{ ok: number }>(
+        `SELECT CASE WHEN ${OPENING_ONLY('@id')}
+                      AND NOT EXISTS (SELECT 1 FROM dbo.sale_lines WHERE fabric_id=@id)
+                      AND NOT EXISTS (SELECT 1 FROM dbo.purchase_lines WHERE fabric_id=@id) THEN 1 ELSE 0 END AS ok`,
         { id }
       )
-      if (used!.n > 0) {
-        throw new AppError(`لا يمكن حذف "${f.name}" لأنه مرتبط بعمليات مسجلة. يمكنك أرشفته بدلاً من الحذف.`)
+      if (!ok!.ok) {
+        throw new AppError(`لا يمكن حذف "${f.name}" لأنه مرتبط بعمليات بيع أو شراء أو تفصيل مسجلة. يمكنك أرشفته بدلاً من الحذف.`)
+      }
+      await q.exec(`EXEC sp_set_session_context @key = N'delete_fabric_id', @value = @id`, { id })
+      try {
+        await q.exec('DELETE FROM dbo.stock_movements WHERE fabric_id=@id', { id })
+      } finally {
+        await q.exec(`EXEC sp_set_session_context @key = N'delete_fabric_id', @value = NULL`)
       }
       await q.exec('DELETE FROM dbo.fabrics WHERE id=@id', { id })
-      await audit(q, 'DELETE', 'fabric', id, { sku: f.sku, name: f.name })
+      await audit(q, 'DELETE', 'fabric', id, { sku: f.sku, name: f.name, stock_qty: f.stock_qty, stock_value: f.stock_value })
       return { deleted: true, archived: false }
     })
   }
@@ -151,35 +198,38 @@ export class InventoryService {
   /** Physical count correction. Booked as an ADJUSTMENT movement (gain/loss shown in reports). */
   async adjust(input: StockAdjustInput): Promise<{ qtyDelta: number; valueDelta: number }> {
     const d = StockAdjustInput.parse(input)
-    return this.db.tx(async (q) => {
-      const f = await lockFabric(q, d.fabricId)
-      const delta = d.countedQty - f.stock_qty
-      if (delta === 0) throw new AppError('الكمية المعدودة مطابقة للرصيد الحالي، لا توجد تسوية')
-      if (d.countedQty < f.reserved_qty) throw new AppError('الكمية المعدودة أقل من الكمية المحجوزة لطلبات التفصيل')
-      let valueDelta: number
-      if (delta < 0) {
-        valueDelta = -wacIssueCost(f.stock_qty, f.stock_value, -delta)
-      } else {
-        const ref = await q.one<{ c: number }>(
-          `SELECT CASE WHEN stock_qty > 0 THEN (stock_value * 100 + stock_qty / 2) / stock_qty ELSE last_purchase_cost END AS c FROM dbo.fabrics WHERE id=@id`,
-          { id: d.fabricId }
-        )
-        valueDelta = lineAmount(delta, ref!.c)
-      }
-      await moveStock(q, {
-        fabricId: d.fabricId,
-        kind: 'ADJUSTMENT',
-        qtyDelta: delta,
-        valueDelta: delta > 0 ? valueDelta : undefined,
-        useReserved: false,
-        date: d.date,
-        refType: 'ADJ',
-        refId: d.fabricId,
-        note: d.reason
-      })
-      await audit(q, 'ADJUST', 'fabric', d.fabricId, { ...d, delta, valueDelta })
-      return { qtyDelta: delta, valueDelta }
+    return this.db.tx((q) => this.adjustIn(q, d.fabricId, d.countedQty, d.date, d.reason))
+  }
+
+  private async adjustIn(q: Queryable, fabricId: number, countedQty: number, date: string, reason: string): Promise<{ qtyDelta: number; valueDelta: number }> {
+    const d = { fabricId, countedQty, date, reason }
+    const f = await lockFabric(q, d.fabricId)
+    const delta = d.countedQty - f.stock_qty
+    if (delta === 0) throw new AppError('الكمية المعدودة مطابقة للرصيد الحالي، لا توجد تسوية')
+    if (d.countedQty < f.reserved_qty) throw new AppError('الكمية المعدودة أقل من الكمية المحجوزة لطلبات التفصيل')
+    let valueDelta: number
+    if (delta < 0) {
+      valueDelta = -wacIssueCost(f.stock_qty, f.stock_value, -delta)
+    } else {
+      const ref = await q.one<{ c: number }>(
+        `SELECT CASE WHEN stock_qty > 0 THEN (stock_value * 100 + stock_qty / 2) / stock_qty ELSE last_purchase_cost END AS c FROM dbo.fabrics WHERE id=@id`,
+        { id: d.fabricId }
+      )
+      valueDelta = lineAmount(delta, ref!.c)
+    }
+    await moveStock(q, {
+      fabricId: d.fabricId,
+      kind: 'ADJUSTMENT',
+      qtyDelta: delta,
+      valueDelta: delta > 0 ? valueDelta : undefined,
+      useReserved: false,
+      date: d.date,
+      refType: 'ADJ',
+      refId: d.fabricId,
+      note: d.reason
     })
+    await audit(q, 'ADJUST', 'fabric', d.fabricId, { ...d, delta, valueDelta })
+    return { qtyDelta: delta, valueDelta }
   }
 
   async movements(fabricId: number | null, input: ListFilterInput): Promise<Paged<StockMovement>> {

@@ -311,6 +311,24 @@ export const MIGRATIONS: Migration[] = [
          (N'week_start', N'6'),
          (N'currency', N'EGP')`
     ]
+  },
+  {
+    version: 2,
+    name: 'allow deleting a fabric whose only history is its opening balance',
+    batches: [
+      // Movements stay undeletable, except the OPENING rows of the one fabric the app is deleting
+      // (named in SESSION_CONTEXT) and only while that fabric has no other movement.
+      `ALTER TRIGGER dbo.trg_stock_movements_no_delete ON dbo.stock_movements INSTEAD OF DELETE AS
+       BEGIN
+         SET NOCOUNT ON;
+         DECLARE @fid INT = TRY_CAST(SESSION_CONTEXT(N'delete_fabric_id') AS INT);
+         IF @fid IS NULL
+            OR EXISTS (SELECT 1 FROM deleted WHERE fabric_id <> @fid OR kind <> 'OPENING')
+            OR EXISTS (SELECT 1 FROM dbo.stock_movements WHERE fabric_id = @fid AND kind <> 'OPENING')
+           ${T('لا يمكن حذف حركة المخزون. السجلات المالية محمية.')}
+         DELETE m FROM dbo.stock_movements m JOIN deleted d ON d.id = m.id;
+       END`
+    ]
   }
 ]
 
