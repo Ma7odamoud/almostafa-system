@@ -73,7 +73,6 @@ async function main() {
       if (customerFabric || cur.available_qty >= m(4)) {
         const o = await s.tailoring.save({
           customerName: pick(names),
-          customerPhone: `010${between(10000000, 99999999)}`,
           description: pick(['بدلة كاملة', 'بدلة + صديري', 'جاكيت', 'بدلة فرح']),
           fabricSource: customerFabric ? 'CUSTOMER' : 'STORE',
           lines: customerFabric ? [] : [{ fabricId: f.id, qty: m(3.5) }, { fabricId: fabrics[5].id, qty: m(2) }],
