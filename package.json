@@ -2,6 +2,7 @@
   "name": "almostafa-system",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "نظام إدارة محل الأقمشة والتفصيل",
   "main": "out/main/index.js",
   "scripts": {

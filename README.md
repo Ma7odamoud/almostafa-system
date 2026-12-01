@@ -122,3 +122,7 @@ against a mock server, and data reset.
 | `src/renderer/src/pages/*` | the app's screens |
 
 Local backups are stored in `C:\ProgramData\AlmostafaSystem\Backups`.
+
+## License
+
+[MIT](LICENSE)
