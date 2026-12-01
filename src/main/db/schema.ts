@@ -348,6 +348,105 @@ export const MIGRATIONS: Migration[] = [
   }
 ]
 
+/**
+ * Business tables that exist in both copies of the database (the cloud and the shop computer).
+ * Order matters: parents before children. The cloud upload copies them in this order.
+ */
+export const REPLICATED_TABLES = [
+  'settings',
+  'fabric_types',
+  'suppliers',
+  'customers',
+  'expense_categories',
+  'fabrics',
+  'purchases',
+  'purchase_lines',
+  'sales',
+  'sale_lines',
+  'tailoring_orders',
+  'tailoring_fabric_lines',
+  'tailoring_entries',
+  'tailoring_payments',
+  'expenses',
+  'stock_movements',
+  'audit_log'
+] as const
+
+/** Tables keyed by a natural key, so they get a row version but no global unique id. */
+const NATURAL_KEY_TABLES = new Set<string>(['settings'])
+
+MIGRATIONS.push({
+  version: 4,
+  name: 'global unique ids, row versions and sync tables (cloud database)',
+  batches: [
+    // Every business row gets the same global id in the cloud and in the shop copy, and a row version
+    // that changes on each update, so the sync can ask "what changed since version X?".
+    ...REPLICATED_TABLES.flatMap((t) => [
+      ...(NATURAL_KEY_TABLES.has(t)
+        ? []
+        : [
+            `ALTER TABLE dbo.${t} ADD uid UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_${t}_uid DEFAULT NEWSEQUENTIALID()`,
+            `CREATE UNIQUE INDEX UX_${t}_uid ON dbo.${t}(uid)`
+          ]),
+      `ALTER TABLE dbo.${t} ADD row_ver ROWVERSION`,
+      `CREATE INDEX IX_${t}_row_ver ON dbo.${t}(row_ver)`
+    ]),
+
+    // ------------------------------------------------ shop computer: queue of operations waiting for the cloud
+    `CREATE TABLE dbo.sync_op_queue (
+       seq BIGINT IDENTITY(1,1) CONSTRAINT PK_sync_op_queue PRIMARY KEY,
+       op_id UNIQUEIDENTIFIER NOT NULL CONSTRAINT UQ_sync_op_queue_op UNIQUE,
+       kind VARCHAR(60) NOT NULL,
+       payload NVARCHAR(MAX) NOT NULL,
+       business_date DATE NOT NULL,
+       recorded_at DATETIME2(3) NOT NULL CONSTRAINT DF_sync_op_queue_at DEFAULT SYSDATETIME(),
+       state VARCHAR(10) NOT NULL CONSTRAINT DF_sync_op_queue_state DEFAULT 'PENDING'
+         CONSTRAINT CK_sync_op_queue_state CHECK (state IN ('PENDING','SENT','CONFLICT')),
+       attempts INT NOT NULL CONSTRAINT DF_sync_op_queue_attempts DEFAULT 0,
+       last_error NVARCHAR(1000) NULL,
+       sent_at DATETIME2(3) NULL)`,
+    `CREATE INDEX IX_sync_op_queue_state ON dbo.sync_op_queue(state, seq)`,
+
+    // ------------------------------------------------ cloud: operations already applied (never twice)
+    `CREATE TABLE dbo.sync_applied_ops (
+       op_id UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_sync_applied_ops PRIMARY KEY,
+       device VARCHAR(40) NOT NULL,
+       kind VARCHAR(60) NOT NULL,
+       applied_at DATETIME2(3) NOT NULL CONSTRAINT DF_sync_applied_ops_at DEFAULT SYSDATETIME(),
+       result NVARCHAR(MAX) NULL)`,
+
+    // ------------------------------------------------ conflicts waiting for the owner's decision
+    `CREATE TABLE dbo.sync_conflicts (
+       id INT IDENTITY(1,1) CONSTRAINT PK_sync_conflicts PRIMARY KEY,
+       op_id UNIQUEIDENTIFIER NOT NULL,
+       device VARCHAR(40) NOT NULL,
+       kind VARCHAR(60) NOT NULL,
+       reason NVARCHAR(1000) NOT NULL,
+       details NVARCHAR(MAX) NULL,
+       options NVARCHAR(MAX) NULL,
+       created_at DATETIME2(0) NOT NULL CONSTRAINT DF_sync_conflicts_at DEFAULT SYSDATETIME(),
+       resolution NVARCHAR(200) NULL,
+       resolved_by VARCHAR(40) NULL,
+       resolved_at DATETIME2(0) NULL)`,
+    `CREATE INDEX IX_sync_conflicts_open ON dbo.sync_conflicts(resolved_at, id)`,
+
+    // ------------------------------------------------ shop computer: how far it has pulled from the cloud
+    `CREATE TABLE dbo.sync_state (
+       k VARCHAR(60) NOT NULL CONSTRAINT PK_sync_state PRIMARY KEY,
+       v NVARCHAR(400) NULL,
+       updated_at DATETIME2(0) NOT NULL CONSTRAINT DF_sync_state_at DEFAULT SYSDATETIME())`,
+
+    // ------------------------------------------------ cloud: last contact and app version of each computer
+    `CREATE TABLE dbo.sync_devices (
+       device VARCHAR(40) NOT NULL CONSTRAINT PK_sync_devices PRIMARY KEY,
+       role VARCHAR(10) NOT NULL CONSTRAINT CK_sync_devices_role CHECK (role IN ('SHOP','HOME')),
+       app_version VARCHAR(20) NULL,
+       schema_version INT NULL,
+       last_seen_at DATETIME2(0) NULL,
+       last_upload_at DATETIME2(0) NULL)`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {

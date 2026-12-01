@@ -1,9 +1,15 @@
 import { createServices, type Services } from '../src/main/services'
 import { withMaster, type DbConfig } from '../src/main/db/sqlserver'
 
+/** SQL login for running the tests against a SQL Server without Windows authentication (e.g. in a container). */
+export const TEST_AUTH: DbConfig['auth'] = process.env.ALMOSTAFA_SQL_USER
+  ? { user: process.env.ALMOSTAFA_SQL_USER, password: process.env.ALMOSTAFA_SQL_PASSWORD ?? '' }
+  : undefined
+
 export const TEST_CFG: DbConfig = {
   server: process.env.ALMOSTAFA_SQL_SERVER ?? '.\\SQL2025',
-  database: 'AlmostafaStore_Test'
+  database: 'AlmostafaStore_Test',
+  auth: TEST_AUTH
 }
 
 export const TEST_BACKUP_DIR = 'C:\\ProgramData\\AlmostafaSystem\\TestBackups'

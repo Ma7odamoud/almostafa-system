@@ -349,6 +349,9 @@ export interface HealthReport {
 export interface AppStatus {
   connected: boolean
   error: string | null
+  /** local = shop computer on its own SQL Server; cloud = home computer on the cloud database (view only for now) */
+  mode: 'local' | 'cloud'
+  viewOnly: boolean
   server: string
   database: string
   schemaVersion: number | null
