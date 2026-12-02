@@ -2,7 +2,9 @@ import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { today } from '@shared/dates'
 import type { AppStatus } from '@shared/types'
-import { detectServer, loadConfig, saveConfig, type AppConfig } from './config'
+import { activeDbConfig, cloudDbConfig, detectServer, encryptSecret, loadConfig, saveConfig, type AppConfig, type ConnectionMode } from './config'
+import { CloudDatabase } from './cloud/clouddb'
+import { Database } from './db/sqlserver'
 import { collectReport, exportExcel, exportPdf, type ReportExportInput } from './exporter'
 import { SCHEMA_VERSION } from './db/schema'
 import { createServices, type Services } from './services'
@@ -32,10 +34,10 @@ async function connect(): Promise<void> {
         saveConfig(config)
       }
     }
-    services = await createServices(config, () => ({ dir: config.backupDir, mirrorDir: config.mirrorDir, keepAuto: config.keepAuto }))
+    services = await createServices(activeDbConfig(config), () => ({ dir: config.backupDir, mirrorDir: config.mirrorDir, keepAuto: config.keepAuto }))
     connectError = null
-    log('connected', config.server, config.database)
-    void startupBackup()
+    log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
+    if (config.mode === 'local') void startupBackup()
   } catch (e) {
     connectError = (e as Error).message
     services = null
@@ -60,7 +62,7 @@ async function startupBackup(): Promise<void> {
 
 setInterval(
   async () => {
-    if (!services || !dirty) return
+    if (!services || !dirty || config.mode !== 'local') return
     if (Date.now() - lastAutoBackup < config.autoBackupHours * 3600_000) return
     try {
       await services.backup.backup('AUTO')
@@ -101,7 +103,7 @@ function getCloud(): CloudBackupService {
 }
 
 async function dailyCloud(): Promise<void> {
-  if (!services) return
+  if (!services || config.mode !== 'local') return
   try {
     if (await getCloud().maybeDaily()) log('daily cloud backup uploaded')
   } catch (e) {
@@ -113,15 +115,17 @@ setInterval(() => void dailyCloud(), 60 * 60_000)
 async function status(): Promise<AppStatus> {
   let lastBackup: string | null = null
   try {
-    lastBackup = services ? await services.backup.lastBackupAt() : null
+    lastBackup = services && config.mode === 'local' ? await services.backup.lastBackupAt() : null
   } catch {
     /* ignore */
   }
   return {
     connected: !!services,
     error: connectError,
-    server: config.server,
-    database: config.database,
+    mode: config.mode,
+    viewOnly: config.mode === 'cloud',
+    server: config.mode === 'cloud' ? (config.cloud?.server ?? '') : config.server,
+    database: config.mode === 'cloud' ? (config.cloud?.database ?? '') : config.database,
     schemaVersion: services ? SCHEMA_VERSION : null,
     lastBackup,
     backupDir: config.backupDir,
@@ -141,6 +145,38 @@ async function saveDialog(defaultName: string, ext: 'xlsx' | 'pdf'): Promise<str
 
 type Handler = (arg: any) => Promise<unknown>
 
+// ---------------------------------------------------------------- cloud database
+function cloudSettingsView() {
+  const c = config.cloud
+  return {
+    mode: config.mode,
+    server: c?.server ?? '',
+    database: c?.database ?? '',
+    user: c?.user ?? '',
+    hasPassword: !!c?.passwordEnc,
+    localDatabase: config.database,
+    demo: !!process.env.ALMOSTAFA_DB
+  }
+}
+
+/** Opens the cloud database for one task (check / upload / compare) and always closes it. */
+async function withCloud<T>(fn: (c: CloudDatabase) => Promise<T>): Promise<T> {
+  const cfg = cloudDbConfig(config)
+  if (!cfg) throw new Error('اكتب بيانات الاتصال بالسحابة واحفظها الأول')
+  const c = await CloudDatabase.open(cfg)
+  try {
+    return await fn(c)
+  } finally {
+    await c.close().catch(() => undefined)
+  }
+}
+
+/** Upload and compare need the shop's own database, even if this screen is opened elsewhere. */
+function localDb(): Database {
+  if (config.mode !== 'local') throw new Error('الرفع والمقارنة من جهاز المحل بس، والسيستم عليه متصل بقاعدة المحل')
+  return need().db
+}
+
 /** Every IPC method. Names not listed in READ_ONLY mark data as changed (for automatic backups). */
 const handlers: Record<string, Handler> = {
   // app
@@ -155,6 +191,40 @@ const handlers: Record<string, Handler> = {
   'app.chooseFolder': async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : r.filePaths[0]
+  },
+  // cloud database
+  'clouddb.get': async () => cloudSettingsView(),
+  'clouddb.save': async (a: { server: string; database: string; user: string; password?: string }) => {
+    const server = String(a.server ?? '').trim()
+    const database = String(a.database ?? '').trim()
+    const user = String(a.user ?? '').trim()
+    if (!server || !database || !user) throw new Error('اكتب عنوان السيرفر واسم القاعدة واسم المستخدم')
+    if (!/^[A-Za-z0-9_]+$/.test(database)) throw new Error('اسم القاعدة غير صالح')
+    const passwordEnc = a.password ? encryptSecret(a.password) : (config.cloud?.passwordEnc ?? null)
+    if (!passwordEnc) throw new Error('اكتب كلمة السر')
+    config = { ...config, cloud: { server, database, user, passwordEnc } }
+    saveConfig(config)
+    return cloudSettingsView()
+  },
+  'clouddb.check': () => withCloud((c) => c.check(config.mode === 'local' && services ? services.db : undefined)),
+  'clouddb.preview': () => withCloud((c) => c.preview(localDb(), config.database)),
+  'clouddb.upload': (a: { confirm: string }) => withCloud((c) => c.uploadFrom(localDb(), config.database, String(a?.confirm ?? ''))),
+  'clouddb.compare': () => withCloud((c) => c.compareWith(localDb())),
+  'clouddb.setMode': async (a: { mode: ConnectionMode }) => {
+    const mode: ConnectionMode = a?.mode === 'cloud' ? 'cloud' : 'local'
+    if (mode === 'cloud' && process.env.ALMOSTAFA_DB) throw new Error('نسخة التجربة ما تتوصلش بالسحابة')
+    if (mode === 'cloud' && !cloudDbConfig(config)) throw new Error('اكتب بيانات الاتصال بالسحابة واحفظها الأول')
+    const previous = config.mode
+    config = { ...config, mode }
+    await connect()
+    if (!services) {
+      const err = connectError
+      config = { ...config, mode: previous }
+      await connect()
+      throw new Error(`تعذر الاتصال: ${err}`)
+    }
+    saveConfig(config)
+    return status()
   },
   // settings
   'settings.get': async () => need().settings.all(),
@@ -273,7 +343,7 @@ const handlers: Record<string, Handler> = {
     return status()
   },
   'backup.openFolder': async () => shell.openPath(config.backupDir),
-  'health.check': (deep?: boolean) => need().health.check(!!deep),
+  'health.check': (deep?: boolean) => need().health.check(!!deep && config.mode === 'local'),
   'system.reset': async (a: { keepCatalog: boolean; confirm: string }) => {
     const res = await resetAllData(need(), config, { keepCatalog: !!a.keepCatalog, confirm: String(a.confirm ?? '') })
     await connect()
@@ -296,11 +366,24 @@ const handlers: Record<string, Handler> = {
   'cloud.restore': (a: { id: string; name: string }) => getCloud().restore(a.id, a.name)
 }
 
-const READ_ONLY = /^cloud\.|\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
+const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
+
+/**
+ * Home computer (cloud mode), phase 1: the cloud is a copy of the shop, replaced at each upload from the shop,
+ * so anything written here would be lost. Only reading, reports, exports and the connection screen work.
+ * Backups, restore, reset and Google Drive belong to the shop computer.
+ */
+const VIEW_ONLY_MESSAGE = 'جهاز البيت للعرض بس في المرحلة دي: السحابة نسخة من المحل وبتتبدل مع كل رفع، فأي تعديل هنا هيضيع. سجل من جهاز المحل.'
+function allowedInViewOnly(method: string): boolean {
+  if (/^(backup|cloud|system)\./.test(method) || method === 'app.reconnect') return false
+  return READ_ONLY.test(method)
+}
 
 ipcMain.handle('api', async (_e, method: string, arg: unknown) => {
   const h = handlers[method]
   if (!h) return { ok: false, error: `Unknown method ${method}` }
+  if (config.mode === 'cloud' && !allowedInViewOnly(method))
+    return { ok: false, error: VIEW_ONLY_MESSAGE }
   try {
     const data = await h(arg)
     if (!READ_ONLY.test(method)) dirty = true
@@ -380,7 +463,7 @@ else {
 }
 
 app.on('before-quit', (e) => {
-  if (quitting || !services || !dirty) return
+  if (quitting || !services || !dirty || config.mode !== 'local') return
   e.preventDefault()
   quitting = true
   services.backup

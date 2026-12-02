@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
-import { BarChart3, DatabaseBackup, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
+import { BarChart3, Cloud, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import { api, useAsync } from './lib/api'
@@ -14,6 +14,7 @@ import { Reports } from './pages/Reports'
 import { Transactions } from './pages/Transactions'
 import { Backup } from './pages/Backup'
 import { Settings } from './pages/Settings'
+import { CloudDb, CloudLogin, type CloudSettingsView } from './pages/CloudDb'
 
 const NAV = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard },
@@ -24,8 +25,12 @@ const NAV = [
   { to: '/reports', label: 'التقارير المالية', icon: BarChart3 },
   { to: '/transactions', label: 'سجل المعاملات', icon: History },
   { to: '/backup', label: 'النسخ الاحتياطي', icon: DatabaseBackup },
-  { to: '/settings', label: 'الإعدادات', icon: SettingsIcon }
+  { to: '/settings', label: 'الإعدادات', icon: SettingsIcon },
+  { to: '/cloud-db', label: 'الاتصال بالسحابة', icon: Cloud }
 ]
+
+/** Screens that belong to the shop computer only (its own SQL Server). */
+const SHOP_ONLY = new Set(['/backup'])
 
 export function App() {
   const status = useAsync(() => api<AppStatus>('app.status'), [])
@@ -45,7 +50,7 @@ export function App() {
           </div>
         </div>
         <nav className="flex flex-1 flex-col gap-0.5 px-3">
-          {NAV.map((n) => (
+          {NAV.filter((n) => s.mode === 'local' || !SHOP_ONLY.has(n.to)).map((n) => (
             <NavLink
               key={n.to}
               to={n.to}
@@ -67,13 +72,19 @@ export function App() {
           <div className="mt-1 flex items-center gap-1.5">
             <span className="size-2 rounded-full bg-emerald-400" />
             <span className="truncate" title={`${s.server} / ${s.database}`}>
-              SQL Server · {s.database}
+              {s.mode === 'cloud' ? 'السحابة' : 'قاعدة المحل'} · {s.database}
             </span>
           </div>
-          <div className="mt-1">آخر نسخة احتياطية: {s.lastBackup ? new Date(s.lastBackup).toLocaleString('ar-EG') : '—'}</div>
+          {s.mode === 'local' && <div className="mt-1">آخر نسخة احتياطية: {s.lastBackup ? new Date(s.lastBackup).toLocaleString('ar-EG') : '—'}</div>}
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
+        {s.viewOnly && (
+          <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-7 py-2 text-[13px] font-semibold text-amber-800">
+            <Eye className="size-4" />
+            جهاز البيت — للعرض بس. الأرقام دي من السحابة، وبتتحدث مع كل رفع من جهاز المحل. التسجيل من جهاز المحل.
+          </div>
+        )}
         <div className="mx-auto max-w-[1500px] px-7 py-6">
           <Routes>
             <Route path="/" element={<Dashboard />} />
@@ -85,6 +96,7 @@ export function App() {
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/backup" element={<Backup />} />
             <Route path="/settings" element={<Settings status={s} onReload={status.reload} />} />
+            <Route path="/cloud-db" element={<CloudDb status={s} onReload={status.reload} />} />
           </Routes>
         </div>
       </main>
@@ -93,37 +105,88 @@ export function App() {
 }
 
 function ConnectScreen({ status, onDone }: { status?: AppStatus; onDone: () => void }) {
-  const [server, setServer] = useState(status?.server ?? '.\\SQL2025')
-  const [database, setDatabase] = useState(status?.database ?? 'AlmostafaStore')
+  const [server, setServer] = useState(status?.mode === 'cloud' ? '.\\SQL2025' : (status?.server ?? '.\\SQL2025'))
+  const [database, setDatabase] = useState(status?.mode === 'cloud' ? 'AlmostafaStore' : (status?.database ?? 'AlmostafaStore'))
   const { busy, run } = useAction()
   const [err, setErr] = useState<string | null>(status?.error ?? null)
+  const [homeSetup, setHomeSetup] = useState(false)
+  const cloud = useAsync(() => api<CloudSettingsView>('clouddb.get'), [])
+
+  const setMode = (mode: 'local' | 'cloud') =>
+    run(async () => {
+      const s = await api<AppStatus>('clouddb.setMode', { mode })
+      if (s.connected) onDone()
+      else setErr(s.error)
+    })
+
+  if (status?.mode === 'cloud')
+    return (
+      <div className="grid h-full place-items-center p-6">
+        <Card className="w-full max-w-lg" title="مفيش اتصال بالسحابة">
+          <div className="flex flex-col gap-4">
+            <p className="text-sm leading-7 text-ink-500">الجهاز ده متظبط إنه يفتح السحابة مباشرة (جهاز البيت). اتأكد إن النت شغال وجرب تاني.</p>
+            {err && <ErrorBox>{err}</ErrorBox>}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" loading={busy} onClick={() => setMode('cloud')}>
+                جرب تاني
+              </Button>
+              <Button onClick={() => setHomeSetup((v) => !v)}>تعديل بيانات الدخول</Button>
+              <Button variant="ghost" onClick={() => setMode('local')}>
+                رجوع لقاعدة الجهاز
+              </Button>
+            </div>
+            {homeSetup && cloud.data && <CloudLogin view={cloud.data} onSaved={cloud.reload} />}
+          </div>
+        </Card>
+      </div>
+    )
+
   return (
     <div className="grid h-full place-items-center p-6">
-      <Card className="w-full max-w-lg" title="الاتصال بقاعدة البيانات (SQL Server)">
-        <div className="flex flex-col gap-4">
-          <p className="text-sm text-ink-500">تعذر الاتصال بخادم قاعدة البيانات. تأكد أن خدمة SQL Server تعمل ثم أدخل اسم الخادم.</p>
-          {err && <ErrorBox>{err}</ErrorBox>}
-          <Field label="اسم الخادم" hint="مثال: .\SQL2025 أو .\SQLEXPRESS">
-            <Input dir="ltr" value={server} onChange={(e) => setServer(e.target.value)} />
-          </Field>
-          <Field label="اسم قاعدة البيانات" hint="تُنشأ تلقائياً إذا لم تكن موجودة">
-            <Input dir="ltr" value={database} onChange={(e) => setDatabase(e.target.value)} />
-          </Field>
-          <Button
-            variant="primary"
-            loading={busy}
-            onClick={() =>
-              run(async () => {
-                const s = await api<AppStatus>('app.reconnect', { server, database })
-                if (s.connected) onDone()
-                else setErr(s.error)
-              })
-            }
-          >
-            اتصال
-          </Button>
-        </div>
-      </Card>
+      <div className="flex w-full max-w-lg flex-col gap-4">
+        <Card title="الاتصال بقاعدة البيانات (SQL Server)">
+          <div className="flex flex-col gap-4">
+            <p className="text-sm text-ink-500">تعذر الاتصال بخادم قاعدة البيانات. تأكد أن خدمة SQL Server تعمل ثم أدخل اسم الخادم.</p>
+            {err && <ErrorBox>{err}</ErrorBox>}
+            <Field label="اسم الخادم" hint="مثال: .\SQL2025 أو .\SQLEXPRESS">
+              <Input dir="ltr" value={server} onChange={(e) => setServer(e.target.value)} />
+            </Field>
+            <Field label="اسم قاعدة البيانات" hint="تُنشأ تلقائياً إذا لم تكن موجودة">
+              <Input dir="ltr" value={database} onChange={(e) => setDatabase(e.target.value)} />
+            </Field>
+            <Button
+              variant="primary"
+              loading={busy}
+              onClick={() =>
+                run(async () => {
+                  const s = await api<AppStatus>('app.reconnect', { server, database })
+                  if (s.connected) onDone()
+                  else setErr(s.error)
+                })
+              }
+            >
+              اتصال
+            </Button>
+          </div>
+        </Card>
+        {cloud.data && !cloud.data.demo && (
+          <Card title="جهاز البيت؟">
+            <div className="flex flex-col gap-3">
+              <p className="text-sm leading-7 text-ink-500">لو الجهاز ده جهاز البيت ومفيش عليه قاعدة بيانات، اكتب بيانات الدخول للسحابة واحفظها، وبعدين افتح السحابة.</p>
+              {homeSetup ? (
+                <>
+                  <CloudLogin view={cloud.data} onSaved={cloud.reload} />
+                  <Button variant="primary" loading={busy} disabled={!(cloud.data.server && cloud.data.hasPassword)} onClick={() => setMode('cloud')}>
+                    افتح السحابة (للعرض)
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={() => setHomeSetup(true)}>إعداد جهاز البيت</Button>
+              )}
+            </div>
+          </Card>
+        )}
+      </div>
     </div>
   )
 }

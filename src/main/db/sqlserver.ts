@@ -13,6 +13,15 @@ export interface DbConfig {
   server: string
   database: string
   driver?: string
+  /** SQL Server login (cloud database). Without it the connection uses Windows authentication. */
+  auth?: { user: string; password: string }
+  /**
+   * Hosted database (cloud): it already exists and has no access to `master`, so it is never created
+   * here, and the connection is always encrypted.
+   */
+  hosted?: boolean
+  /** Accept the server certificate without validating it (local SQL Server only). Defaults to true when not hosted. */
+  trustServerCertificate?: boolean
 }
 
 export interface Queryable {
@@ -134,9 +143,23 @@ class Runner implements Queryable {
   }
 }
 
+/** ODBC value quoting: wrap in braces and double any closing brace (passwords may contain ; or }). */
+function odbcValue(v: string): string {
+  return `{${v.replace(/}/g, '}}')}}`
+}
+
 export function connectionString(cfg: DbConfig, database?: string): string {
   const driver = cfg.driver ?? 'ODBC Driver 18 for SQL Server'
-  return `Driver={${driver}};Server=${cfg.server};Database=${database ?? cfg.database};Trusted_Connection=yes;TrustServerCertificate=yes;`
+  const trust = cfg.trustServerCertificate ?? !cfg.hosted
+  const auth = cfg.auth ? `Uid=${odbcValue(cfg.auth.user)};Pwd=${odbcValue(cfg.auth.password)};` : 'Trusted_Connection=yes;'
+  const enc = cfg.hosted ? 'Encrypt=yes;' : ''
+  return `Driver={${driver}};Server=${cfg.server};Database=${database ?? cfg.database};${auth}${enc}TrustServerCertificate=${trust ? 'yes' : 'no'};`
+}
+
+/** Never let a password reach a message, a log or the screen. */
+function redact(msg: string, cfg: DbConfig): string {
+  const pw = cfg.auth?.password
+  return pw ? msg.split(pw).join('***') : msg
 }
 
 async function openPool(cfg: DbConfig, database?: string): Promise<sql.ConnectionPool> {
@@ -150,7 +173,7 @@ async function openPool(cfg: DbConfig, database?: string): Promise<sql.Connectio
   try {
     await pool.connect()
   } catch (e) {
-    const msg = (e as Error).message
+    const msg = redact((e as Error).message, cfg)
     throw new AppError(`تعذر الاتصال بخادم SQL Server (${cfg.server}): ${msg}`)
   }
   return pool
@@ -175,9 +198,18 @@ export class Database extends Runner {
     super(() => this.pool)
   }
 
-  /** Connects, creating the database if it does not exist yet. */
+  /**
+   * Connects, creating the database if it does not exist yet (local SQL Server).
+   * A hosted (cloud) database is never created here: it is made in the hosting control panel.
+   */
   static async open(cfg: DbConfig): Promise<Database> {
     if (!/^[A-Za-z0-9_]+$/.test(cfg.database)) throw new AppError('اسم قاعدة البيانات غير صالح')
+    if (cfg.hosted) {
+      const db = new Database(cfg)
+      db.pool = await openPool(cfg)
+      await db.enableSnapshotReads()
+      return db
+    }
     await withMaster(cfg, async (m) => {
       await m.exec(
         `IF DB_ID(@db) IS NULL
@@ -196,6 +228,21 @@ export class Database extends Runner {
     const db = new Database(cfg)
     db.pool = await openPool(cfg)
     return db
+  }
+
+  /**
+   * Reads must not wait for writers (the app relies on READ_COMMITTED_SNAPSHOT). On a hosted database
+   * we may not be allowed to change it; that is reported by the cloud check instead of failing here.
+   */
+  async enableSnapshotReads(): Promise<boolean> {
+    const r = await this.one<{ on: boolean }>('SELECT is_read_committed_snapshot_on AS [on] FROM sys.databases WHERE database_id = DB_ID()')
+    if (r?.on) return true
+    try {
+      await this.exec('ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE')
+      return true
+    } catch {
+      return false
+    }
   }
 
   async close(): Promise<void> {

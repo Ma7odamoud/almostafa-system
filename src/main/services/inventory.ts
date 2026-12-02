@@ -108,8 +108,9 @@ export class InventoryService {
   async update(input: FabricUpdateInput): Promise<Fabric> {
     const d = FabricUpdateInput.parse(input)
     await this.db.tx(async (q) => {
-      const before = await q.one('SELECT * FROM dbo.fabrics WHERE id = @id', { id: d.id })
+      const before = await q.one<Record<string, unknown>>('SELECT * FROM dbo.fabrics WHERE id = @id', { id: d.id })
       if (!before) throw new AppError('صنف القماش غير موجود')
+      delete before.row_ver // binary sync column, not useful in the audit trail
       const typeId = await resolveType(q, d.typeId, d.typeName)
       await q.exec(
         `UPDATE dbo.fabrics SET sku=@sku, name=@name, type_id=@type, supplier_id=@sup, last_purchase_cost=@cost,
