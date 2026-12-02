@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { CloudDatabase, UPLOAD_CONFIRM_WORD, isNonProductionDatabase } from '../src/main/cloud/clouddb'
 import { connectionString, withMaster, type DbConfig, type Queryable } from '../src/main/db/sqlserver'
-import { REPLICATED_TABLES } from '../src/main/db/schema'
+import { CLOUD_ID_BASE, REPLICATED_TABLES } from '../src/main/db/schema'
 import { createServices, type Services } from '../src/main/services'
 import { TEST_AUTH, TEST_CFG, egp, m } from './helpers'
 
@@ -217,9 +217,10 @@ describe('upload from the shop', () => {
     }
   })
 
-  it('new identities in the cloud continue after the uploaded ones', async () => {
+  it('new identities in the cloud start in the cloud range, never on a shop id', async () => {
     const r = await cloud.db.one<{ cur: number; mx: number }>(`SELECT IDENT_CURRENT('dbo.sales') AS cur, (SELECT MAX(id) FROM dbo.sales) AS mx`)
-    expect(r?.cur).toBe(r?.mx)
+    expect(r!.mx).toBeLessThan(CLOUD_ID_BASE)
+    expect(r!.cur).toBe(CLOUD_ID_BASE - 1)
   })
 
   it('compare finds a difference after a new sale in the shop, and a new upload fixes it (and removes cloud-only rows)', async () => {

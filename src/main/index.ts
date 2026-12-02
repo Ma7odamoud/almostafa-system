@@ -13,6 +13,7 @@ import { invoiceHtml, printHtml } from './printing'
 import { resetAllData } from './reset'
 import { OPS, recordOp, type OpKind } from './sync/ops'
 import { isRecording } from './sync/queue'
+import { SyncEngine } from './sync/engine'
 
 let services: Services | null = null
 let connectError: string | null = null
@@ -23,6 +24,33 @@ let lastAutoBackup = 0
 let quitting = false
 /** Shop computer with sync switched on: every change also goes to the operation queue. */
 let syncRecording = false
+/** A step that must not mix with new changes (starting the sync, a full upload) is running. */
+let syncBusy: string | null = null
+
+function safeCloudConfig(): ReturnType<typeof cloudDbConfig> {
+  try {
+    return cloudDbConfig(config)
+  } catch {
+    return null
+  }
+}
+
+const sync = new SyncEngine(
+  () => (config.mode === 'local' ? services : null),
+  safeCloudConfig,
+  app.getVersion()
+)
+
+/** Runs a step while new changes are held back (they could be lost between the copy and the queue). */
+async function exclusive<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  if (syncBusy) throw new Error(`استنى لحظة: ${syncBusy}`)
+  syncBusy = label
+  try {
+    return await fn()
+  } finally {
+    syncBusy = null
+  }
+}
 
 const log = (...a: unknown[]) => console.log('[almostafa]', ...a)
 
@@ -119,6 +147,11 @@ async function dailyCloud(): Promise<void> {
 }
 setInterval(() => void dailyCloud(), 60 * 60_000)
 
+// sends anything still waiting, and tells the cloud the shop is online (every minute)
+setInterval(() => {
+  if (services && syncRecording && config.mode === 'local' && !syncBusy) sync.kick()
+}, 60_000)
+
 async function status(): Promise<AppStatus> {
   let lastBackup: string | null = null
   try {
@@ -191,7 +224,12 @@ function localDb(): Database {
 function op(kind: OpKind): Handler {
   return (a: unknown) => {
     const s = need()
-    if (syncRecording) return recordOp(s, kind, a, 'SHOP', app.getVersion())
+    if (syncBusy) throw new Error(`استنى لحظة وجرب تاني: ${syncBusy}`)
+    if (syncRecording)
+      return recordOp(s, kind, a, 'SHOP', app.getVersion()).then((r) => {
+        sync.kick() // send it right away when there is internet
+        return r
+      })
     return (OPS[kind] as (s: Services, a: unknown) => Promise<unknown>)(s, a)
   }
 }
@@ -227,7 +265,28 @@ const handlers: Record<string, Handler> = {
   },
   'clouddb.check': () => withCloud((c) => c.check(config.mode === 'local' && services ? services.db : undefined)),
   'clouddb.preview': () => withCloud((c) => c.preview(localDb(), config.database)),
-  'clouddb.upload': (a: { confirm: string }) => withCloud((c) => c.uploadFrom(localDb(), config.database, String(a?.confirm ?? ''))),
+  'clouddb.upload': (a: { confirm: string }) =>
+    exclusive('جاري رفع نسخة كاملة للسحابة', async () => {
+      const r = await withCloud((c) => c.uploadFrom(localDb(), config.database, String(a?.confirm ?? '')))
+      // the cloud now holds everything, including what was waiting in the queue
+      if (syncRecording && r.equal) await sync.resetQueue()
+      return r
+    }),
+  // sync (shop computer)
+  'sync.status': () => (config.mode === 'local' ? sync.status() : Promise.resolve(null)),
+  'sync.start': () =>
+    exclusive('جاري بدء المزامنة', async () => {
+      localDb()
+      if (process.env.ALMOSTAFA_DB) throw new Error('نسخة التجربة ما تتزامنش مع السحابة')
+      const st = await sync.start(config.database)
+      syncRecording = st.recording
+      return st
+    }),
+  'sync.send': async () => {
+    localDb()
+    await sync.sendNow()
+    return sync.status()
+  },
   'clouddb.compare': () => withCloud((c) => c.compareWith(localDb())),
   'clouddb.setMode': async (a: { mode: ConnectionMode }) => {
     const mode: ConnectionMode = a?.mode === 'cloud' ? 'cloud' : 'local'

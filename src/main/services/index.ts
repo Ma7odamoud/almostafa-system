@@ -1,5 +1,6 @@
 import { Database, type DbConfig } from '../db/sqlserver'
 import { migrate } from '../db/schema'
+import { ensureCloudIdRange } from '../sync/idrange'
 import { BackupService, type BackupOptions } from './backup'
 import { ExpenseService } from './expenses'
 import { HealthService } from './health'
@@ -62,6 +63,8 @@ export class SettingsService {
 export async function createServices(cfg: DbConfig, backupOpts: () => BackupOptions): Promise<Services> {
   const db = await Database.open(cfg)
   await migrate(db)
+  // a cloud database uploaded before phase 2 still has the shop's identities: move them to the cloud range
+  if (cfg.hosted) await ensureCloudIdRange(db)
   const settings = new SettingsService(db)
   await settings.load()
   return {

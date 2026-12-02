@@ -5,74 +5,22 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CloudDatabase, UPLOAD_CONFIRM_WORD } from '../src/main/cloud/clouddb'
-import { withMaster, type DbConfig, type Queryable } from '../src/main/db/sqlserver'
+import type { DbConfig } from '../src/main/db/sqlserver'
 import { REPLICATED_TABLES } from '../src/main/db/schema'
 import { createServices, type Services } from '../src/main/services'
 import { insertRow, record } from '../src/main/sync/context'
 import { readQueue, recordOp, replayOp, type OpKind, type QueuedOp } from '../src/main/sync/ops'
 import { isRecording, queueCounts, setRecording } from '../src/main/sync/queue'
 import { TEST_CFG, egp, m } from './helpers'
+import { dropDb, hostedConfig, makeHostedDb, snapshot } from './hosted'
 
 const SHOP: DbConfig = { ...TEST_CFG, database: 'AlmostafaSyncShop' }
-const CLOUD_DB = 'AlmostafaSyncCloud'
-const CLOUD_USER = 'almostafa_sync_test'
-const CLOUD_PASSWORD = 'Sy;nc}Pw_' + Math.random().toString(36).slice(2, 10)
-const CLOUD: DbConfig = {
-  server: TEST_CFG.server,
-  database: CLOUD_DB,
-  hosted: true,
-  trustServerCertificate: true,
-  auth: { user: CLOUD_USER, password: CLOUD_PASSWORD }
-}
+const CLOUD = hostedConfig('AlmostafaSyncCloud', 'almostafa_sync_test')
 const D = '2026-12-01'
 const BACKUP = () => ({ dir: '/tmp/almostafa-test-backups', keepAuto: 5, mirrorDir: null })
 
 let shop: Services
 let cloudSvc: Services
-
-async function dropDb(name: string): Promise<void> {
-  await withMaster(TEST_CFG, (q) =>
-    q.exec(
-      `IF DB_ID(@db) IS NOT NULL
-       BEGIN
-         DECLARE @s NVARCHAR(MAX) = N'ALTER DATABASE ' + QUOTENAME(@db) + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ' + QUOTENAME(@db);
-         EXEC(@s);
-       END`,
-      { db: name }
-    )
-  )
-}
-
-async function makeHostedDb(): Promise<void> {
-  await dropDb(CLOUD_DB)
-  await withMaster(TEST_CFG, async (q) => {
-    await q.exec(`IF SUSER_ID(@u) IS NOT NULL EXEC('DROP LOGIN ' + @u)`, { u: CLOUD_USER })
-    await q.exec(`EXEC('CREATE DATABASE ' + @db)`, { db: CLOUD_DB })
-    await q.exec(
-      `DECLARE @s NVARCHAR(MAX) = N'CREATE LOGIN ' + QUOTENAME(@u) + N' WITH PASSWORD = ' + QUOTENAME(@p, '''') + N', CHECK_POLICY = OFF;
-         USE ' + QUOTENAME(@db) + N'; CREATE USER ' + QUOTENAME(@u) + N' FOR LOGIN ' + QUOTENAME(@u) + N'; ALTER ROLE db_owner ADD MEMBER ' + QUOTENAME(@u) + N';';
-       EXEC(@s);`,
-      { u: CLOUD_USER, p: CLOUD_PASSWORD, db: CLOUD_DB }
-    )
-  })
-}
-
-/** Every column of every business table, row by row, except the row version (which is per database). */
-async function snapshot(db: Queryable): Promise<Record<string, unknown[]>> {
-  const out: Record<string, unknown[]> = {}
-  for (const t of REPLICATED_TABLES) {
-    const cols = await db.query<{ name: string; type: string }>(
-      `SELECT c.name, ty.name AS type FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
-        WHERE c.object_id = OBJECT_ID(@t) AND c.name <> 'row_ver' ORDER BY c.column_id`,
-      { t: `dbo.${t}` }
-    )
-    const list = cols
-      .map((c) => (/date|time/.test(c.type) ? `CONVERT(VARCHAR(23), [${c.name}], 121) AS [${c.name}]` : c.type === 'uniqueidentifier' ? `CONVERT(VARCHAR(36), [${c.name}]) AS [${c.name}]` : `[${c.name}]`))
-      .join(', ')
-    out[t] = await db.query(`SELECT ${list} FROM dbo.${t} ORDER BY ${t === 'settings' ? 'k' : 'id'}`)
-  }
-  return out
-}
 
 const op = (kind: OpKind, payload: unknown) => recordOp(shop, kind, payload, 'SHOP', '0.1.0')
 
@@ -82,7 +30,7 @@ beforeAll(async () => {
   // existing shop data from before sync (phase 1), uploaded to the cloud as the starting point
   const f = await shop.inventory.create({ sku: 'OLD-1', name: 'كتان أبيض', typeName: 'كتان', purchaseCost: egp(80), sellPrice: egp(140), initialQty: m(40), date: '2026-11-20' })
   await shop.sales.create({ date: '2026-11-21', customerName: 'زبون قديم', lines: [{ fabricId: f.id, qty: m(3), unitPrice: egp(140) }] })
-  await makeHostedDb()
+  await makeHostedDb(CLOUD)
   const cloud = await CloudDatabase.open(CLOUD)
   const up = await cloud.uploadFrom(shop.db, 'AlmostafaStore', UPLOAD_CONFIRM_WORD)
   expect(up.equal).toBe(true)

@@ -458,6 +458,29 @@ MIGRATIONS.push({
   ]
 })
 
+/**
+ * Ids from this number up are made in the cloud (home computer, later the website); the shop computer's
+ * own ids stay below it. So the shop and the cloud can both create rows, even offline, and an id never
+ * means two different rows. Documents made in the cloud are numbered with an extra "H": SH-000001.
+ */
+export const CLOUD_ID_BASE = 1_000_000_000
+
+const docNo = (col: string, letter: string) =>
+  `${col} AS (CASE WHEN id >= ${CLOUD_ID_BASE}
+     THEN '${letter}H-' + RIGHT('000000' + CAST(id - ${CLOUD_ID_BASE} + 1 AS VARCHAR(10)), 6)
+     ELSE '${letter}-' + RIGHT('000000' + CAST(id AS VARCHAR(10)), 6) END) PERSISTED`
+
+MIGRATIONS.push({
+  version: 6,
+  name: 'document numbers per computer: shop S-000001, cloud SH-000001',
+  batches: [
+    ['purchases', 'purchase_no', 'P'],
+    ['sales', 'invoice_no', 'S'],
+    ['tailoring_orders', 'order_no', 'T'],
+    ['expenses', 'expense_no', 'E']
+  ].flatMap(([table, col, letter]) => [`ALTER TABLE dbo.${table} DROP COLUMN ${col}`, `ALTER TABLE dbo.${table} ADD ${docNo(col, letter)}`])
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {
