@@ -9,7 +9,7 @@ import { collectReport, exportExcel, exportPdf, type ReportExportInput } from '.
 import { SCHEMA_VERSION } from './db/schema'
 import { createServices, type Services } from './services'
 import { CloudBackupService } from './cloud/service'
-import { invoiceHtml, printHtml } from './printing'
+import { htmlToPng, invoiceHtml, measurementSlipHtml, printHtml } from './printing'
 import { resetAllData } from './reset'
 import { OPS, isOpKind, recordOp, type OpKind } from './sync/ops'
 import { isRecording, shopIsSyncing } from './sync/queue'
@@ -405,6 +405,25 @@ const handlers: Record<string, Handler> = {
     typeof a === 'object' && a !== null ? need().customers.list(a) : need().customers.lookup(a),
   'customers.get': (id: number) => need().customers.get(id),
   'customers.save': op('customers.save'),
+  /** measurement slip: paper (print dialog) or a picture saved where the user chooses */
+  'customers.print': async (a: { id: number; as?: 'paper' | 'image'; scope?: 'both' | 'jacket' | 'trouser' }) => {
+    const s = need()
+    const c = await s.customers.get(a.id)
+    const html = measurementSlipHtml(c, { name: s.settings.get('shop_name'), phone: s.settings.get('shop_phone') }, a.scope ?? 'both')
+    if (a.as !== 'image') return printHtml(html)
+    const png = await htmlToPng(html)
+    const safe = c.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'customer'
+    const r = await dialog.showSaveDialog(win!, {
+      title: 'حفظ ورقة المقاسات كصورة',
+      defaultPath: join(app.getPath('pictures'), `مقاسات ${safe}.png`),
+      filters: [{ name: 'PNG', extensions: ['png'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(r.filePath, png)
+    void shell.showItemInFolder(r.filePath)
+    return r.filePath
+  },
   // purchases
   'purchases.create': op('purchases.create'),
   'purchases.reverse': op('purchases.reverse'),
@@ -590,7 +609,7 @@ function createWindow(): void {
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
     // only the Google Cloud Console / Drive help links are opened, and in the user's own browser
-    if (/^https:\/\/(console\.cloud\.google\.com|drive\.google\.com)\//.test(url)) void shell.openExternal(url)
+    if (/^https:\/\/(console\.cloud\.google\.com|drive\.google\.com|wa\.me)\//.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)

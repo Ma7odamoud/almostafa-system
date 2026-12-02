@@ -4,7 +4,7 @@ import type { Fabric, Lookup, Paged, Sale } from '@shared/types'
 import { formatEGP, formatMeters, lineAmount, parseEGP, parseMeters, percent, toInputEGP, wacIssueCost } from '@shared/money'
 import { today } from '@shared/dates'
 import { api, notifyChanged, useAsync, useDebounced } from '../lib/api'
-import { Badge, Button, Card, Empty, Field, Input, Loading, Meters, Modal, Money, Notice, NumInput, PageHeader, Pagination, Select, useAction, useUi } from '../components/ui'
+import { Badge, Button, Card, Empty, Field, Input, Loading, Meters, Modal, Money, Notice, NumInput, PageHeader, Pagination, Select, cx, useAction, useUi } from '../components/ui'
 import { FabricPicker } from '../components/FabricPicker'
 
 type Line = { key: number; fabric: Fabric | null; qty: string; price: string }
@@ -295,7 +295,21 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
   const { confirm } = useUi()
   const { busy, run } = useAction()
   const { busy: printing, run: print } = useAction()
+  /** lines ticked by the user: the totals row adds up only these (none or all ticked = every line) */
+  const [picked, setPicked] = useState<Set<number>>(() => new Set())
   if (!s) return null
+  const lines = s.lines ?? []
+  const some = picked.size > 0 && picked.size < lines.length
+  const counted = some ? lines.filter((l) => picked.has(l.id)) : lines
+  const sum = (k: 'qty' | 'revenue' | 'cost' | 'profit') => counted.reduce((a, l) => a + l[k], 0)
+  const allTicked = lines.length > 0 && picked.size === lines.length
+  const toggle = (id: number) =>
+    setPicked((p) => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
   const canReverse = !s.reversal_of_id && !s.reversed_by_id
   return (
     <Modal
@@ -323,6 +337,19 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
       <table className="tbl mt-3">
         <thead>
           <tr>
+            <th className="w-10">
+              <input
+                type="checkbox"
+                className="size-4 cursor-pointer accent-navy-600 align-middle"
+                title="تحديد الكل"
+                aria-label="تحديد الكل"
+                checked={allTicked}
+                ref={(el) => {
+                  if (el) el.indeterminate = some
+                }}
+                onChange={() => setPicked(allTicked ? new Set() : new Set(lines.map((l) => l.id)))}
+              />
+            </th>
             <th>القماش</th>
             <th>الكمية</th>
             <th>سعر البيع/م</th>
@@ -333,8 +360,11 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
           </tr>
         </thead>
         <tbody>
-          {s.lines?.map((l) => (
-            <tr key={l.id}>
+          {lines.map((l) => (
+            <tr key={l.id} className={cx('cursor-pointer', picked.has(l.id) && 'bg-sky-50')} onClick={() => toggle(l.id)}>
+              <td onClick={(e) => e.stopPropagation()}>
+                <input type="checkbox" className="size-4 cursor-pointer accent-navy-600 align-middle" aria-label={`تحديد ${l.fabric_name}`} checked={picked.has(l.id)} onChange={() => toggle(l.id)} />
+              </td>
               <td>
                 {l.fabric_name} <span className="text-xs text-ink-400">{l.sku}</span>
               </td>
@@ -348,13 +378,15 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
           ))}
         </tbody>
         <tfoot>
-          <tr>
-            <td>الإجمالي</td>
-            <td><Meters v={s.total_qty} /></td>
+          <tr className={cx(some && 'bg-sky-50')}>
+            <td colSpan={2}>
+              {some ? `إجمالي المحدد (${counted.length} من ${lines.length})` : 'الإجمالي (كل السطور)'}
+            </td>
+            <td><Meters v={sum('qty')} /></td>
             <td colSpan={2}></td>
-            <td><Money v={s.revenue} /></td>
-            <td><Money v={s.cost} /></td>
-            <td><Money v={s.profit} colored /></td>
+            <td><Money v={sum('revenue')} /></td>
+            <td><Money v={sum('cost')} /></td>
+            <td><Money v={sum('profit')} colored /></td>
           </tr>
         </tfoot>
       </table>
