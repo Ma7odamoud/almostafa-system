@@ -348,11 +348,8 @@ export const MIGRATIONS: Migration[] = [
   }
 ]
 
-/**
- * Business tables that exist in both copies of the database (the cloud and the shop computer).
- * Order matters: parents before children. The cloud upload copies them in this order.
- */
-export const REPLICATED_TABLES = [
+/** The tables of migrations 4 and 7 (kept fixed: those migrations ran with exactly this list). */
+const BASE_REPLICATED_TABLES = [
   'settings',
   'fabric_types',
   'suppliers',
@@ -372,6 +369,16 @@ export const REPLICATED_TABLES = [
   'audit_log'
 ] as const
 
+/**
+ * Business tables that exist in both copies of the database (the cloud and the shop computer).
+ * Order matters: parents before children. The cloud upload copies them in this order.
+ */
+export const REPLICATED_TABLES = [
+  ...BASE_REPLICATED_TABLES.slice(0, BASE_REPLICATED_TABLES.indexOf('tailoring_fabric_lines') + 1),
+  'tailoring_order_items',
+  ...BASE_REPLICATED_TABLES.slice(BASE_REPLICATED_TABLES.indexOf('tailoring_fabric_lines') + 1)
+] as const
+
 /** Tables keyed by a natural key, so they get a row version but no global unique id. */
 const NATURAL_KEY_TABLES = new Set<string>(['settings'])
 
@@ -381,7 +388,7 @@ MIGRATIONS.push({
   batches: [
     // Every business row gets the same global id in the cloud and in the shop copy, and a row version
     // that changes on each update, so the sync can ask "what changed since version X?".
-    ...REPLICATED_TABLES.flatMap((t) => [
+    ...BASE_REPLICATED_TABLES.flatMap((t) => [
       ...(NATURAL_KEY_TABLES.has(t)
         ? []
         : [
@@ -493,7 +500,7 @@ MIGRATIONS.push({
        row_ver ROWVERSION)`,
     `CREATE INDEX IX_sync_deletes_rv ON dbo.sync_deletes(row_ver)`,
     // a delete that really happens (not one refused by a protection trigger) leaves its id here
-    ...REPLICATED_TABLES.filter((t) => t !== 'settings').map(
+    ...BASE_REPLICATED_TABLES.filter((t) => t !== 'settings').map(
       (t) => `CREATE TRIGGER dbo.trg_${t}_tombstone ON dbo.${t} AFTER DELETE AS
               BEGIN SET NOCOUNT ON; INSERT INTO dbo.sync_deletes(tbl, row_id) SELECT '${t}', id FROM deleted; END`
     )
@@ -535,6 +542,89 @@ MIGRATIONS.push({
               f.show_on_website, f.is_archived, f.updated_at
          FROM dbo.fabrics f
          LEFT JOIN dbo.fabric_types t ON t.id = f.type_id`
+  ]
+})
+
+MIGRATIONS.push({
+  version: 11,
+  name: 'customers app: measurements on the customer, items of a tailoring order, inbox and read views',
+  batches: [
+    // ------------------------------------------------ the customer's measurements and tailors (as in the customers app)
+    `ALTER TABLE dbo.customers ADD
+       app_id BIGINT NULL,
+       measurements NVARCHAR(MAX) NULL,
+       jacket_notes NVARCHAR(1000) NULL,
+       trouser_notes NVARCHAR(1000) NULL,
+       jacket_tailor NVARCHAR(150) NULL,
+       trouser_tailor NVARCHAR(150) NULL,
+       shirt_tailor NVARCHAR(150) NULL`,
+    // the customer's number in the customers app (unique on every device), to find the same customer again
+    `CREATE UNIQUE INDEX UX_customers_app_id ON dbo.customers(app_id) WHERE app_id IS NOT NULL`,
+
+    // ------------------------------------------------ an order or a payment sent from the customers app is recorded once
+    `ALTER TABLE dbo.tailoring_orders ADD app_msg_id UNIQUEIDENTIFIER NULL`,
+    `CREATE UNIQUE INDEX UX_to_app_msg ON dbo.tailoring_orders(app_msg_id) WHERE app_msg_id IS NOT NULL`,
+    `ALTER TABLE dbo.tailoring_payments ADD app_msg_id UNIQUEIDENTIFIER NULL`,
+    `CREATE UNIQUE INDEX UX_tp_app_msg ON dbo.tailoring_payments(app_msg_id) WHERE app_msg_id IS NOT NULL`,
+
+    // ------------------------------------------------ the items of one order (two suits with different fabrics...)
+    // The order's price and tailor fee are the sums of its items. Fabric from the shop is reserved through
+    // tailoring_fabric_lines as before; the item keeps which line is its own.
+    `CREATE TABLE dbo.tailoring_order_items (
+       id INT IDENTITY(1,1) CONSTRAINT PK_tailoring_order_items PRIMARY KEY,
+       order_id INT NOT NULL CONSTRAINT FK_toi_order REFERENCES dbo.tailoring_orders(id),
+       sort INT NOT NULL CONSTRAINT DF_toi_sort DEFAULT 0,
+       item_type NVARCHAR(60) NOT NULL,
+       fabric_source VARCHAR(10) NOT NULL CONSTRAINT CK_toi_source CHECK (fabric_source IN ('STORE','CUSTOMER')),
+       fabric_id INT NULL,
+       fabric_line_id INT NULL,
+       fabric_name NVARCHAR(150) NULL,
+       qty BIGINT NULL CONSTRAINT CK_toi_qty CHECK (qty IS NULL OR qty > 0),
+       price BIGINT NOT NULL CONSTRAINT CK_toi_price CHECK (price >= 0),
+       tailor_fee BIGINT NOT NULL CONSTRAINT CK_toi_fee CHECK (tailor_fee >= 0),
+       notes NVARCHAR(500) NULL,
+       uid UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_tailoring_order_items_uid DEFAULT NEWSEQUENTIALID(),
+       row_ver ROWVERSION)`,
+    `CREATE INDEX IX_toi_order ON dbo.tailoring_order_items(order_id)`,
+    `CREATE UNIQUE INDEX UX_tailoring_order_items_uid ON dbo.tailoring_order_items(uid)`,
+    `CREATE INDEX IX_tailoring_order_items_row_ver ON dbo.tailoring_order_items(row_ver)`,
+    `CREATE TRIGGER dbo.trg_tailoring_order_items_tombstone ON dbo.tailoring_order_items AFTER DELETE AS
+     BEGIN SET NOCOUNT ON; INSERT INTO dbo.sync_deletes(tbl, row_id) SELECT 'tailoring_order_items', id FROM deleted; END`,
+
+    // ------------------------------------------------ cloud: what the customers app sends, waiting for the shop computer
+    // The app writes only here. The shop computer's background sync records each message with the system's
+    // own code (same reservation, same queue), then writes the result back on the message.
+    `CREATE TABLE dbo.app_inbox (
+       id BIGINT IDENTITY(1,1) CONSTRAINT PK_app_inbox PRIMARY KEY,
+       msg_id UNIQUEIDENTIFIER NOT NULL CONSTRAINT UQ_app_inbox_msg UNIQUE,
+       device NVARCHAR(60) NULL,
+       kind VARCHAR(40) NOT NULL,
+       payload NVARCHAR(MAX) NOT NULL,
+       received_at DATETIME2(0) NOT NULL CONSTRAINT DF_app_inbox_at DEFAULT SYSDATETIME(),
+       state VARCHAR(10) NOT NULL CONSTRAINT DF_app_inbox_state DEFAULT 'NEW'
+         CONSTRAINT CK_app_inbox_state CHECK (state IN ('NEW','DONE','REJECTED')),
+       result NVARCHAR(MAX) NULL,
+       error NVARCHAR(1000) NULL,
+       done_at DATETIME2(0) NULL)`,
+    `CREATE INDEX IX_app_inbox_state ON dbo.app_inbox(state, id)`,
+
+    // ------------------------------------------------ what the customers app reads (no costs)
+    `CREATE VIEW dbo.v_app_fabrics AS
+       SELECT f.id, f.sku, f.name, t.name AS type_name, f.default_sell_price AS sell_price,
+              CAST(CASE WHEN f.stock_qty - f.reserved_qty > 0 THEN f.stock_qty - f.reserved_qty ELSE 0 END AS BIGINT) AS available_cm,
+              f.is_archived, f.updated_at
+         FROM dbo.fabrics f
+         LEFT JOIN dbo.fabric_types t ON t.id = f.type_id`,
+    `CREATE VIEW dbo.v_app_orders AS
+       SELECT o.id, o.order_no, o.app_msg_id, o.customer_id, o.status, o.suit_price,
+              ISNULL(p.paid, 0) AS paid,
+              CASE WHEN o.status = 'CANCELLED' THEN 0
+                   WHEN o.status IN ('COMPLETED','DELIVERED') THEN ISNULL(e.revenue, 0)
+                   ELSE o.suit_price END - ISNULL(p.paid, 0) AS remaining,
+              o.updated_at
+         FROM dbo.tailoring_orders o
+         OUTER APPLY (SELECT SUM(amount) AS paid FROM dbo.tailoring_payments WHERE order_id = o.id) p
+         OUTER APPLY (SELECT SUM(revenue) AS revenue FROM dbo.tailoring_entries WHERE order_id = o.id) e`
   ]
 })
 

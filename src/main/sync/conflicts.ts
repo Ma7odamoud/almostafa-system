@@ -39,6 +39,7 @@ export const KIND_LABELS: Record<string, string> = {
   'sales.reverse': 'إلغاء فاتورة بيع',
   'tailoring.save': 'طلب تفصيل',
   'tailoring.status': 'تغيير حالة طلب تفصيل',
+  'tailoring.complete': 'إكمال وسداد طلب تفصيل',
   'tailoring.cancel': 'إلغاء طلب تفصيل',
   'tailoring.adjust': 'تسوية طلب تفصيل',
   'tailoring.payment': 'دفعة على طلب تفصيل',

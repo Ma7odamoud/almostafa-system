@@ -1,0 +1,243 @@
+/**
+ * Messages from the customers app (mobile and desktop), waiting in the cloud table `app_inbox`.
+ *
+ * The app connects to the cloud database directly and only ever writes there. The shop computer's sync
+ * reads the new messages and records each one as a normal shop operation (the same code as the system's
+ * own screens: same fabric reservation, same queue to the cloud), then writes the result on the message so
+ * the app can show it. A message is never recorded twice: orders and payments carry the message id in a
+ * unique column, and customers are found again by their app number.
+ *
+ * Message kinds (amounts in EGP and lengths in meters, as the app keeps them):
+ *  - customer.save   { appId, name, phone, notes, measurements, jacketNotes, trouserNotes, jacketTailor, trouserTailor, shirtTailor, sysId? }
+ *  - order.create    { customer: {...same as customer.save}, orderDate, dueDate, notes, deposit, items: [{ itemType, fabricSource, fabricId, fabricName, meters, price, tailorFee, notes }] }
+ *  - order.payment   { orderMsgId, amount, date, note }
+ */
+import { today } from '@shared/dates'
+import { measurementsText, parseMeasurements } from '@shared/measurements'
+import { ZodError } from 'zod'
+import { AppError, type Queryable } from '../db/sqlserver'
+import type { Services } from '../services'
+import { recordOp, type OpKind } from './ops'
+
+export interface InboxMessage {
+  id: number
+  msgId: string
+  device: string | null
+  kind: string
+  payload: unknown
+}
+
+export interface InboxResult {
+  done: number
+  rejected: number
+}
+
+type Rec = Record<string, unknown>
+
+const piasters = (egp: unknown, label: string): number => {
+  const n = typeof egp === 'string' ? Number(egp.replace(/,/g, '')) : Number(egp ?? 0)
+  if (!Number.isFinite(n) || n < 0) throw new AppError(`${label} غير صحيح`)
+  return Math.round(n * 100)
+}
+const centimeters = (m: unknown): number | null => {
+  if (m === null || m === undefined || m === '') return null
+  const n = typeof m === 'string' ? Number(m.replace(/,/g, '.')) : Number(m)
+  if (!Number.isFinite(n) || n <= 0) throw new AppError('عدد الأمتار غير صحيح')
+  return Math.round(n * 100)
+}
+const str = (v: unknown): string | null => {
+  if (v === null || v === undefined) return null
+  const s = String(v).trim()
+  return s ? s : null
+}
+const isoDate = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
+
+/** Reads the new messages from the cloud (oldest first). */
+export async function readInbox(cloud: Queryable, limit = 50): Promise<InboxMessage[]> {
+  const rows = await cloud.query<{ id: number; msg_id: string; device: string | null; kind: string; payload: string }>(
+    `SELECT TOP (@n) id, CONVERT(VARCHAR(36), msg_id) AS msg_id, device, kind, payload FROM dbo.app_inbox WHERE state = 'NEW' ORDER BY id`,
+    { n: limit }
+  )
+  return rows.map((r) => {
+    let payload: unknown = null
+    try {
+      payload = JSON.parse(r.payload)
+    } catch {
+      payload = null
+    }
+    return { id: r.id, msgId: r.msg_id.toLowerCase(), device: r.device, kind: r.kind, payload }
+  })
+}
+
+async function finish(cloud: Queryable, id: number, state: 'DONE' | 'REJECTED', result: unknown, error: string | null): Promise<void> {
+  await cloud.exec(`UPDATE dbo.app_inbox SET state = @s, result = @r, error = @e, done_at = SYSDATETIME() WHERE id = @id AND state = 'NEW'`, {
+    id,
+    s: state,
+    r: result === null ? null : JSON.stringify(result),
+    e: error ? error.slice(0, 1000) : null
+  })
+}
+
+/** Business refusals (not enough fabric, bad values) go back to the app; anything else is retried later. */
+function isRefusal(e: unknown): boolean {
+  return e instanceof AppError || e instanceof ZodError || (e as Error)?.name === 'ZodError'
+}
+
+function refusalText(e: unknown): string {
+  if (e instanceof ZodError || (e as Error)?.name === 'ZodError') {
+    const issues = (e as ZodError).issues ?? []
+    return issues.map((i) => i.message).join('، ') || 'بيانات غير صحيحة'
+  }
+  return (e as Error).message
+}
+
+export type Recorder = (kind: OpKind, payload: unknown) => Promise<unknown>
+
+/** The usual recorder on the shop computer: each message becomes a normal queued shop operation. */
+export function shopRecorder(s: Services, appVersion?: string | null): Recorder {
+  return (kind, payload) => recordOp(s, kind, payload, 'SHOP', appVersion ?? undefined)
+}
+
+/** Records the new messages from the customers app. Stops (and tries again later) on a technical error. */
+export async function processInbox(shop: Services, cloud: Queryable, record: Recorder): Promise<InboxResult> {
+  const out: InboxResult = { done: 0, rejected: 0 }
+  for (const m of await readInbox(cloud)) {
+    let result: unknown
+    try {
+      result = await applyMessage(shop, m, record)
+    } catch (e) {
+      if (!isRefusal(e)) throw e
+      // the program and the background sync may take the same message at the same moment: the second one
+      // hits the unique message id; a second look then finds it recorded
+      try {
+        result = await applyMessage(shop, m, record)
+      } catch {
+        await finish(cloud, m.id, 'REJECTED', null, refusalText(e))
+        out.rejected++
+        continue
+      }
+    }
+    await finish(cloud, m.id, 'DONE', result, null)
+    out.done++
+  }
+  return out
+}
+
+export async function applyMessage(s: Services, m: InboxMessage, record: Recorder): Promise<unknown> {
+  const p = (m.payload ?? {}) as Rec
+  if (typeof p !== 'object') throw new AppError('رسالة غير صالحة')
+  if (m.kind === 'customer.save') return saveCustomer(s, p, record)
+  if (m.kind === 'order.create') return createOrder(s, m.msgId, p, record)
+  if (m.kind === 'order.payment') return addPayment(s, m.msgId, p, record)
+  throw new AppError(`نوع رسالة غير معروف: ${m.kind}`)
+}
+
+/** Finds the system customer for an app customer: by system id, app number, then phone (not linked yet). */
+async function findCustomer(q: Queryable, c: Rec): Promise<number | null> {
+  const sysId = Number(c.sysId)
+  if (Number.isSafeInteger(sysId) && sysId > 0 && (await q.one('SELECT 1 AS x FROM dbo.customers WHERE id = @id', { id: sysId }))) return sysId
+  const appId = Number(c.appId)
+  if (Number.isSafeInteger(appId) && appId > 0) {
+    const r = await q.one<{ id: number }>('SELECT id FROM dbo.customers WHERE app_id = @a', { a: appId })
+    if (r) return r.id
+  }
+  const phone = str(c.phone)
+  if (phone) {
+    const r = await q.one<{ id: number }>('SELECT TOP 1 id FROM dbo.customers WHERE phone = @p AND app_id IS NULL ORDER BY id', { p: phone })
+    if (r) return r.id
+  }
+  return null
+}
+
+async function saveCustomer(s: Services, c: Rec, record: Recorder): Promise<{ customerId: number; uid: string }> {
+  const id = await findCustomer(s.db, c)
+  const appId = Number(c.appId)
+  const keep = (k: string) => (k in c ? (str(c[k]) ?? '') : undefined)
+  const payload = {
+    id,
+    name: str(c.name) ?? str(c.phone) ?? 'عميل',
+    phone: str(c.phone),
+    notes: str(c.notes),
+    appId: Number.isSafeInteger(appId) && appId > 0 ? appId : null,
+    measurements: c.measurements && typeof c.measurements === 'object' ? c.measurements : undefined,
+    jacketNotes: keep('jacketNotes'),
+    trouserNotes: keep('trouserNotes'),
+    jacketTailor: keep('jacketTailor'),
+    trouserTailor: keep('trouserTailor'),
+    shirtTailor: keep('shirtTailor')
+  }
+  // the app can only link a customer that already has an app number (another app device owns it otherwise)
+  if (id && payload.appId) {
+    const other = await s.db.one<{ app_id: number | null }>('SELECT app_id FROM dbo.customers WHERE id = @id', { id })
+    if (other?.app_id && other.app_id !== payload.appId) payload.appId = null
+  }
+  const r = (await record('customers.save', payload)) as { id: number }
+  const row = await s.db.one<{ uid: string }>('SELECT CONVERT(VARCHAR(36), uid) AS uid FROM dbo.customers WHERE id = @id', { id: r.id })
+  return { customerId: r.id, uid: (row?.uid ?? '').toLowerCase() }
+}
+
+async function orderResult(s: Services, orderId: number, customerId: number | null) {
+  const o = await s.tailoring.get(orderId)
+  return { orderId: o.id, orderNo: o.order_no, customerId: customerId ?? o.customer_id, status: o.status, remaining: o.remaining / 100 }
+}
+
+async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const done = await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: msgId })
+  if (done) return orderResult(s, done.id, done.customer_id)
+
+  const c = (p.customer ?? {}) as Rec
+  const items = Array.isArray(p.items) ? (p.items as Rec[]) : []
+  if (!items.length) throw new AppError('الطلب مفيهوش أصناف')
+  const mapped = items.map((it, i) => {
+    const source = it.fabricSource === 'CUSTOMER' ? 'CUSTOMER' : 'STORE'
+    const fabricId = Number(it.fabricId)
+    return {
+      itemType: str(it.itemType) ?? 'أخرى',
+      fabricSource: source,
+      fabricId: source === 'STORE' && Number.isSafeInteger(fabricId) && fabricId > 0 ? fabricId : null,
+      fabricName: str(it.fabricName),
+      qty: centimeters(it.meters),
+      price: piasters(it.price, `سعر القطعة ${i + 1}`),
+      tailorFee: piasters(it.tailorFee, `تكلفة الترزي للقطعة ${i + 1}`),
+      notes: str(it.notes)
+    }
+  })
+  // the customer first (new, or with the measurements taken in this visit)
+  const cust = await saveCustomer(s, c, record)
+  const measures = parseMeasurements(JSON.stringify(c.measurements ?? {}))
+  const text = measurementsText(measures, str(c.jacketNotes), str(c.trouserNotes)).slice(0, 2000)
+  const orderDate = isoDate(p.orderDate) ?? today()
+  let dueDate = isoDate(p.dueDate)
+  if (dueDate && dueDate < orderDate) dueDate = null
+  const o = (await record('tailoring.save', {
+    customerId: cust.customerId,
+    customerName: str(c.name),
+    customerPhone: str(c.phone),
+    items: mapped,
+    orderDate,
+    dueDate,
+    measurements: text || null,
+    notes: str(p.notes) ? `${str(p.notes)}`.slice(0, 1000) : 'من تطبيق العملاء',
+    deposit: piasters(p.deposit, 'المدفوع'),
+    appMsgId: msgId
+  })) as { id: number }
+  return orderResult(s, o.id, cust.customerId)
+}
+
+async function addPayment(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const orderMsg = str(p.orderMsgId)
+  const order = orderMsg ? await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg }) : null
+  if (!order) throw new AppError('الطلب اللي عليه الدفعة مش موجود في السيستم')
+  const amount = piasters(p.amount, 'المبلغ')
+  if (amount > 0) {
+    await record('tailoring.payment', {
+      id: order.id,
+      date: isoDate(p.date) ?? today(),
+      kind: 'PAYMENT',
+      amount,
+      note: str(p.note) ?? 'دفعة من تطبيق العملاء',
+      appMsgId: msgId
+    })
+  }
+  return orderResult(s, order.id, order.customer_id)
+}

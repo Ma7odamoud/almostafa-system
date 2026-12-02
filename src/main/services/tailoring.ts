@@ -2,12 +2,13 @@ import {
   ListFilterInput,
   TailoringAdjustInput,
   TailoringCancelInput,
+  TailoringCompleteInput,
   TailoringOrderInput,
   TailoringPaymentInput,
   TailoringStatusInput
 } from '@shared/contracts'
 import { perMeter } from '@shared/money'
-import type { Paged, TailoringEntry, TailoringLine, TailoringOrder, TailoringPayment, TailoringStatus } from '@shared/types'
+import type { Paged, TailoringEntry, TailoringItem, TailoringLine, TailoringOrder, TailoringPayment, TailoringStatus } from '@shared/types'
 import { AppError, type Database, type Queryable } from '../db/sqlserver'
 import { audit, moveStock, reserve } from '../accounting/stock'
 import { ensureCustomer, pageClause } from './common'
@@ -30,7 +31,8 @@ const ORDER_SELECT = `
          CONVERT(CHAR(10), o.order_date, 23) AS order_date, CONVERT(CHAR(10), o.due_date, 23) AS due_date,
          CONVERT(CHAR(10), o.started_date, 23) AS started_date, CONVERT(CHAR(10), o.completed_date, 23) AS completed_date,
          CONVERT(CHAR(10), o.delivered_date, 23) AS delivered_date, CONVERT(CHAR(10), o.cancelled_date, 23) AS cancelled_date,
-         o.cancel_reason, o.measurements, o.notes,
+         o.cancel_reason, o.measurements, o.notes, CASE WHEN o.app_msg_id IS NULL THEN 0 ELSE 1 END AS from_app,
+         ISNULL(it.n, 0) AS item_count, it.types AS item_types,
          ISNULL(e.revenue, 0) AS e_revenue, ISNULL(e.fabric_cost, 0) AS e_fabric_cost, ISNULL(e.profit, 0) AS e_profit,
          ISNULL(lc.consumed_cost, 0) AS consumed_cost, ISNULL(lc.est_cost, 0) AS est_cost, ISNULL(lc.reserved_cnt, 0) AS reserved_cnt,
          ISNULL(lc.qty, 0) AS fabric_qty, lc.names AS fabric_names,
@@ -48,7 +50,9 @@ const ORDER_SELECT = `
                         STRING_AGG(CASE WHEN l.state <> 'RELEASED' THEN f.name END, N'، ') AS names
                    FROM dbo.tailoring_fabric_lines l JOIN dbo.fabrics f ON f.id = l.fabric_id
                   WHERE l.order_id = o.id) lc
-    OUTER APPLY (SELECT SUM(amount) AS paid FROM dbo.tailoring_payments WHERE order_id = o.id) p`
+    OUTER APPLY (SELECT SUM(amount) AS paid FROM dbo.tailoring_payments WHERE order_id = o.id) p
+    OUTER APPLY (SELECT COUNT(*) AS n, STRING_AGG(item_type, N' + ') WITHIN GROUP (ORDER BY sort, id) AS types
+                   FROM dbo.tailoring_order_items WHERE order_id = o.id) it`
 
 type OrderRow = Omit<TailoringOrder, 'fabric_cost' | 'fabric_cost_is_estimate' | 'profit' | 'profit_is_projected' | 'remaining'> & {
   e_revenue: number
@@ -115,7 +119,12 @@ export class TailoringService {
   async save(input: TailoringOrderInput): Promise<TailoringOrder> {
     const d = TailoringOrderInput.parse(input)
     if (d.dueDate && d.dueDate < d.orderDate) throw new AppError('تاريخ التسليم المتوقع قبل تاريخ الطلب')
+    if (d.deposit > d.suitPrice) throw new AppError('العربون أكبر من سعر الطلب')
     const id = await this.db.tx(async (q) => {
+      if (d.appMsgId) {
+        const done = await q.one<{ id: number }>('SELECT id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: d.appMsgId })
+        if (done) return done.id // the same order from the customers app, already recorded
+      }
       const customerId = await ensureCustomer(q, d.customerId, d.customerName, d.customerPhone)
       let orderId: number
       if (d.id) {
@@ -157,6 +166,10 @@ export class TailoringService {
           }
           await this.reserveLines(q, orderId, d.lines)
         }
+        if (d.items.length) {
+          await q.exec('DELETE FROM dbo.tailoring_order_items WHERE order_id=@id', { id: orderId })
+          await this.saveItems(q, orderId, d.items)
+        }
         await audit(q, 'UPDATE', 'tailoring', orderId, d)
       } else {
         orderId = await insertRow(q, 'tailoring_orders', {
@@ -172,11 +185,12 @@ export class TailoringService {
           order_date: d.orderDate,
           due_date: d.dueDate ?? null,
           measurements: d.measurements,
-          notes: d.notes
+          notes: d.notes,
+          app_msg_id: d.appMsgId ?? null
         })
         await this.reserveLines(q, orderId, d.lines)
+        if (d.items.length) await this.saveItems(q, orderId, d.items)
         if (d.deposit > 0) {
-          if (d.deposit > d.suitPrice) throw new AppError('العربون أكبر من سعر البدلة')
           await insertRow(q, 'tailoring_payments', { order_id: orderId, business_date: d.orderDate, kind: 'DEPOSIT', amount: d.deposit, note: 'عربون' })
         }
         await audit(q, 'CREATE', 'tailoring', orderId, d)
@@ -193,6 +207,39 @@ export class TailoringService {
       if (f.is_archived) throw new AppError(`الصنف "${f.name}" مؤرشف`)
       await reserve(q, l.fabricId, l.qty)
       await insertRow(q, 'tailoring_fabric_lines', { order_id: orderId, fabric_id: l.fabricId, qty: l.qty, state: 'RESERVED' })
+    }
+  }
+
+  /** The order's items; each item from the shop is matched to its own reserved (or cut) fabric line. */
+  private async saveItems(q: Queryable, orderId: number, items: ReturnType<typeof TailoringOrderInput.parse>['items']): Promise<void> {
+    const lines = await q.query<{ id: number; fabric_id: number; qty: number }>(
+      `SELECT id, fabric_id, qty FROM dbo.tailoring_fabric_lines WHERE order_id=@id AND state IN ('RESERVED','CONSUMED') ORDER BY id`,
+      { id: orderId }
+    )
+    const free = [...lines]
+    let sort = 0
+    for (const it of items) {
+      let lineId: number | null = null
+      let fabricName = it.fabricName
+      if (it.fabricSource === 'STORE' && it.fabricId) {
+        const i = free.findIndex((l) => l.fabric_id === it.fabricId && l.qty === it.qty)
+        if (i >= 0) lineId = free.splice(i, 1)[0].id
+        const f = await q.one<{ name: string }>('SELECT name FROM dbo.fabrics WHERE id=@id', { id: it.fabricId })
+        fabricName = f?.name ?? fabricName
+      }
+      await insertRow(q, 'tailoring_order_items', {
+        order_id: orderId,
+        sort: sort++,
+        item_type: it.itemType,
+        fabric_source: it.fabricSource,
+        fabric_id: it.fabricSource === 'STORE' ? (it.fabricId ?? null) : null,
+        fabric_line_id: lineId,
+        fabric_name: fabricName ?? null,
+        qty: it.qty ?? null,
+        price: it.price,
+        tailor_fee: it.tailorFee,
+        notes: it.notes
+      })
     }
   }
 
@@ -219,6 +266,33 @@ export class TailoringService {
         await q.exec(`UPDATE dbo.tailoring_orders SET status='DELIVERED', delivered_date=@d, updated_at=${sqlNow()} WHERE id=@id`, { d: d.date, id: o.id })
       }
       await audit(q, 'STATUS', 'tailoring', o.id, { from, to: d.status, date: d.date })
+    })
+    return this.get(d.id)
+  }
+
+  /**
+   * The "Complete" button in the orders table: the order becomes completed (fabric cut if still reserved,
+   * profit recorded) and whatever the customer still owes is recorded as paid, in one step.
+   */
+  async completeAndPay(input: TailoringCompleteInput): Promise<TailoringOrder> {
+    const d = TailoringCompleteInput.parse(input)
+    await this.db.tx(async (q) => {
+      const o = await lockOrder(q, d.id)
+      if (o.status === 'CANCELLED') throw new AppError('الطلب ملغي')
+      if (d.date < o.order_date) throw new AppError('التاريخ قبل تاريخ الطلب')
+      const from = o.status
+      if (from === 'PENDING' || from === 'IN_PROGRESS') await this.complete(q, o, d.date, from === 'PENDING')
+      const s = await q.one<{ paid: number; rev: number }>(
+        `SELECT (SELECT ISNULL(SUM(amount),0) FROM dbo.tailoring_payments WHERE order_id=@id) AS paid,
+                (SELECT ISNULL(SUM(revenue),0) FROM dbo.tailoring_entries WHERE order_id=@id) AS rev`,
+        { id: o.id }
+      )
+      const remaining = s!.rev - s!.paid
+      if (from !== 'PENDING' && from !== 'IN_PROGRESS' && remaining <= 0) throw new AppError('الطلب مكتمل ومدفوع بالكامل بالفعل')
+      if (remaining > 0) {
+        await insertRow(q, 'tailoring_payments', { order_id: o.id, business_date: d.date, kind: 'PAYMENT', amount: remaining, note: 'سداد الباقي عند الاكتمال' })
+      }
+      await audit(q, 'COMPLETE_PAY', 'tailoring', o.id, { from, date: d.date, paid: Math.max(0, remaining) })
     })
     return this.get(d.id)
   }
@@ -370,6 +444,7 @@ export class TailoringService {
     const d = TailoringPaymentInput.parse(input)
     await this.db.tx(async (q) => {
       const o = await lockOrder(q, d.id)
+      if (d.appMsgId && (await q.one('SELECT 1 AS x FROM dbo.tailoring_payments WHERE app_msg_id = @m', { m: d.appMsgId }))) return
       const s = await q.one<{ paid: number; rev: number }>(
         `SELECT (SELECT ISNULL(SUM(amount),0) FROM dbo.tailoring_payments WHERE order_id=@id) AS paid,
                 (SELECT ISNULL(SUM(revenue),0) FROM dbo.tailoring_entries WHERE order_id=@id) AS rev`,
@@ -387,7 +462,8 @@ export class TailoringService {
         business_date: d.date,
         kind: d.kind,
         amount: d.kind === 'REFUND' ? -d.amount : d.amount,
-        note: d.note
+        note: d.note,
+        app_msg_id: d.appMsgId ?? null
       })
       await audit(q, 'PAYMENT', 'tailoring', o.id, d)
     })
@@ -399,7 +475,7 @@ export class TailoringService {
     const row = await this.db.one<OrderRow>(`${ORDER_SELECT} WHERE o.id=@id`, { id })
     if (!row) throw new AppError('طلب التفصيل غير موجود')
     const o = finalize(row)
-    const [lines, entries, payments] = await this.db.multi(
+    const [lines, entries, payments, items] = await this.db.multi(
       `SELECT l.id, l.fabric_id, f.name AS fabric_name, f.sku, l.qty, l.state, l.unit_cost, l.cost,
               CASE WHEN f.stock_qty > 0 THEN (l.qty * f.stock_value + f.stock_qty / 2) / f.stock_qty ELSE (l.qty * f.last_purchase_cost + 50) / 100 END AS estimated_cost,
               CONVERT(CHAR(10), l.consumed_date, 23) AS consumed_date
@@ -409,12 +485,19 @@ export class TailoringService {
               kind, revenue, fabric_cost, tailoring_cost, profit, note
          FROM dbo.tailoring_entries WHERE order_id=@id ORDER BY id;
        SELECT id, CONVERT(CHAR(10), business_date, 23) AS business_date, CONVERT(VARCHAR(19), created_at, 120) AS created_at, kind, amount, note
-         FROM dbo.tailoring_payments WHERE order_id=@id ORDER BY id;`,
+         FROM dbo.tailoring_payments WHERE order_id=@id ORDER BY id;
+       SELECT i.id, i.item_type, i.fabric_source, i.fabric_id, COALESCE(f.name, i.fabric_name) AS fabric_name, f.sku, i.qty, i.price, i.tailor_fee, i.notes,
+              l.state AS line_state
+         FROM dbo.tailoring_order_items i
+         LEFT JOIN dbo.fabrics f ON f.id = i.fabric_id
+         LEFT JOIN dbo.tailoring_fabric_lines l ON l.id = i.fabric_line_id
+        WHERE i.order_id=@id ORDER BY i.sort, i.id;`,
       { id }
     )
     o.lines = lines as unknown as TailoringLine[]
     o.entries = entries as unknown as TailoringEntry[]
     o.payments = payments as unknown as TailoringPayment[]
+    o.items = items as unknown as TailoringItem[]
     return o
   }
 
@@ -425,10 +508,11 @@ export class TailoringService {
     else if (f.status) where.push('o.status = @status')
     if (f.from) where.push('o.order_date >= @from')
     if (f.to) where.push('o.order_date <= @to')
+    if (f.customerId) where.push('o.customer_id = @cid')
     if (f.fabricId) where.push(`EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.order_id = o.id AND l.fabric_id = @fid AND l.state <> 'RELEASED')`)
-    if (f.search) where.push('(o.order_no LIKE @s OR o.customer_name LIKE @s OR o.customer_phone LIKE @s OR c.name LIKE @s OR o.description LIKE @s)')
+    if (f.search) where.push('(o.order_no LIKE @s OR o.customer_name LIKE @s OR o.customer_phone LIKE @s OR c.name LIKE @s OR c.phone LIKE @s OR o.description LIKE @s)')
     const w = where.length ? 'WHERE ' + where.join(' AND ') : ''
-    const params = { status: f.status, from: f.from ?? null, to: f.to ?? null, fid: f.fabricId ?? null, s: f.search ? `%${f.search}%` : null, ...pageClause(f.page, f.pageSize) }
+    const params = { status: f.status, from: f.from ?? null, to: f.to ?? null, fid: f.fabricId ?? null, cid: f.customerId ?? null, s: f.search ? `%${f.search}%` : null, ...pageClause(f.page, f.pageSize) }
     const [rows, total] = await this.db.multi(
       `${ORDER_SELECT} ${w}
         ORDER BY CASE o.status WHEN 'IN_PROGRESS' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'COMPLETED' THEN 2 ELSE 3 END, o.id DESC

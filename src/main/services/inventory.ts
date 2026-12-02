@@ -325,24 +325,4 @@ export class InventoryService {
   async archiveSupplier(id: number, archived: boolean): Promise<void> {
     await this.db.tx((q) => q.exec('UPDATE dbo.suppliers SET is_archived=@a WHERE id=@id', { a: archived, id }))
   }
-
-  async customers(search?: string | null): Promise<Lookup[]> {
-    return this.db.query<Lookup>(
-      `SELECT TOP 50 id, name, phone, notes FROM dbo.customers
-        ${search ? 'WHERE name LIKE @s OR phone LIKE @s' : ''} ORDER BY name`,
-      { s: search ? `%${search}%` : null }
-    )
-  }
-
-  async saveCustomer(input: NamedInput): Promise<Lookup> {
-    const d = NamedInput.parse(input)
-    return this.db.tx(async (q) => {
-      if (d.id) {
-        await q.exec('UPDATE dbo.customers SET name=@n, phone=@p, notes=@notes WHERE id=@id', { n: d.name, p: d.phone, notes: d.notes, id: d.id })
-        return { id: d.id, name: d.name, phone: d.phone }
-      }
-      const id = await insertRow(q, 'customers', { name: d.name, phone: d.phone, notes: d.notes })
-      return { id, name: d.name, phone: d.phone }
-    })
-  }
 }

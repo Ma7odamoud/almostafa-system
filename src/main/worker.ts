@@ -116,8 +116,8 @@ export async function runSyncWorker(): Promise<void> {
         if (!(await isRecording(services.db))) wait = 60_000
         else {
           const r = await engine!.sendNow()
-          if (r.sent || r.conflicts || r.notices || r.pulled?.rows || r.pulled?.deleted)
-            wlog('sent', r.sent, 'conflicts', r.conflicts, 'notices', r.notices, 'pulled', r.pulled?.rows ?? 0, 'deleted', r.pulled?.deleted ?? 0)
+          if (r.sent || r.conflicts || r.notices || r.pulled?.rows || r.pulled?.deleted || r.inbox?.done || r.inbox?.rejected)
+            wlog('app', r.inbox?.done ?? 0, 'rejected', r.inbox?.rejected ?? 0, 'sent', r.sent, 'conflicts', r.conflicts, 'notices', r.notices, 'pulled', r.pulled?.rows ?? 0, 'deleted', r.pulled?.deleted ?? 0)
           if (r.stoppedReason) {
             wlog('stopped:', r.stoppedReason)
             wait = engine!.retryInMs()

@@ -8,7 +8,18 @@ interface Catalog {
   types: { id: number; name: string }[]
   suppliers: { id: number; name: string; phone: string | null; notes: string | null; is_archived: boolean }[]
   categories: { name: string; is_archived: boolean }[]
-  customers: { name: string; phone: string | null; notes: string | null }[]
+  customers: {
+    name: string
+    phone: string | null
+    notes: string | null
+    app_id: number | null
+    measurements: string | null
+    jacket_notes: string | null
+    trouser_notes: string | null
+    jacket_tailor: string | null
+    trouser_tailor: string | null
+    shirt_tailor: string | null
+  }[]
   fabrics: {
     sku: string
     name: string
@@ -39,7 +50,7 @@ export async function resetAllData(s: Services, cfg: DbConfig, opts: { keepCatal
       `SELECT id, name FROM dbo.fabric_types;
        SELECT id, name, phone, notes, is_archived FROM dbo.suppliers;
        SELECT name, is_archived FROM dbo.expense_categories WHERE is_system = 0;
-       SELECT name, phone, notes FROM dbo.customers;
+       SELECT name, phone, notes, app_id, measurements, jacket_notes, trouser_notes, jacket_tailor, trouser_tailor, shirt_tailor FROM dbo.customers;
        SELECT sku, name, type_id, supplier_id, last_purchase_cost, default_sell_price, low_stock_qty, notes, is_archived FROM dbo.fabrics;`
     )
     catalog = { types, suppliers, categories, customers, fabrics } as unknown as Catalog
@@ -87,7 +98,12 @@ export async function resetAllData(s: Services, cfg: DbConfig, opts: { keepCatal
         supMap.set(x.id, r!.id)
       }
       for (const c of catalog.categories) await q.exec('INSERT INTO dbo.expense_categories(name, is_archived) VALUES (@n, @a)', { n: c.name, a: c.is_archived })
-      for (const c of catalog.customers) await q.exec('INSERT INTO dbo.customers(name, phone, notes) VALUES (@n, @p, @no)', { n: c.name, p: c.phone, no: c.notes })
+      for (const c of catalog.customers)
+        await q.exec(
+          `INSERT INTO dbo.customers(name, phone, notes, app_id, measurements, jacket_notes, trouser_notes, jacket_tailor, trouser_tailor, shirt_tailor)
+           VALUES (@n, @p, @no, @a, @m, @jn, @tn, @jt, @tt, @st)`,
+          { n: c.name, p: c.phone, no: c.notes, a: c.app_id, m: c.measurements, jn: c.jacket_notes, tn: c.trouser_notes, jt: c.jacket_tailor, tt: c.trouser_tailor, st: c.shirt_tailor }
+        )
       for (const f of catalog.fabrics) {
         await q.exec(
           `INSERT INTO dbo.fabrics(sku, name, type_id, supplier_id, last_purchase_cost, default_sell_price, low_stock_qty, notes, is_archived)

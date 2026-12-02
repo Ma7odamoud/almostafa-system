@@ -401,7 +401,9 @@ const handlers: Record<string, Handler> = {
   'suppliers.list': (all?: boolean) => need().inventory.suppliers(!!all),
   'suppliers.save': op('suppliers.save'),
   'suppliers.archive': op('suppliers.archive'),
-  'customers.list': (search?: string) => need().inventory.customers(search),
+  'customers.list': (a?: string | { search?: string | null; page?: number; pageSize?: number }) =>
+    typeof a === 'object' && a !== null ? need().customers.list(a) : need().customers.lookup(a),
+  'customers.get': (id: number) => need().customers.get(id),
   'customers.save': op('customers.save'),
   // purchases
   'purchases.create': op('purchases.create'),
@@ -428,6 +430,7 @@ const handlers: Record<string, Handler> = {
   // tailoring
   'tailoring.save': op('tailoring.save'),
   'tailoring.status': op('tailoring.status'),
+  'tailoring.complete': op('tailoring.complete'),
   'tailoring.cancel': op('tailoring.cancel'),
   'tailoring.adjust': op('tailoring.adjust'),
   'tailoring.payment': op('tailoring.payment'),
