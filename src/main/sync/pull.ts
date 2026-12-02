@@ -15,6 +15,7 @@ import { columns, dataColumns, portable, q as quote, type ColumnInfo } from '../
 import { REPLICATED_TABLES } from '../db/schema'
 import { AppError, type Params, type Queryable } from '../db/sqlserver'
 import type { Services } from '../services'
+import { takeSyncLock } from './context'
 import { restoreShopIdRange } from './idrange'
 import { readQueue } from './ops'
 import { ownedKeys } from './push'
@@ -95,6 +96,8 @@ export async function pullChanges(shop: Services, cloud: Services): Promise<Pull
   // 2) apply them in one local transaction
   const result = { ...ZERO }
   const applied = await shop.db.tx(async (t) => {
+    // wait for any operation being recorded right now, and hold new ones until this is saved
+    await takeSyncLock(t, 'Exclusive')
     // a change recorded while we were reading must reach the cloud first
     if ((await pendingCount(t)) > 0) return false
     if (total > 0) {

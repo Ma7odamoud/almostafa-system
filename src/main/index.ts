@@ -177,7 +177,18 @@ async function status(): Promise<AppStatus> {
     backupDir: config.backupDir,
     mirrorDir: config.mirrorDir,
     shopName: services?.settings.get('shop_name') ?? 'المصطفى',
-    weekStart: services?.settings.weekStart() ?? 6
+    weekStart: services?.settings.weekStart() ?? 6,
+    sync: await syncLine()
+  }
+}
+
+async function syncLine(): Promise<AppStatus['sync']> {
+  if (!services || !syncRecording || config.mode !== 'local') return null
+  try {
+    const st = await sync.status()
+    return { pending: st.pending, conflict: st.conflict, online: st.lastAttemptAt ? !st.lastError : null, lastError: st.lastError }
+  } catch {
+    return null
   }
 }
 
@@ -231,6 +242,7 @@ function op(kind: OpKind): Handler {
   return (a: unknown) => {
     const s = need()
     if (syncBusy) throw new Error(`استنى لحظة وجرب تاني: ${syncBusy}`)
+    if (syncRecording && PERMANENT_DELETES.has(kind)) return deleteOnline(s, kind, a)
     if (syncRecording)
       return recordOp(s, kind, a, 'SHOP', app.getVersion()).then((r) => {
         sync.kick() // send it right away when there is internet
@@ -238,6 +250,21 @@ function op(kind: OpKind): Handler {
       })
     return (OPS[kind] as (s: Services, a: unknown) => Promise<unknown>)(s, a)
   }
+}
+
+/**
+ * A permanent delete is not a movement that can be added up later: on the shop computer it is only
+ * allowed while the cloud is reachable and everything before it was sent, and it is sent right away.
+ */
+const PERMANENT_DELETES = new Set<OpKind>(['fabrics.remove', 'types.remove'])
+async function deleteOnline(s: Services, kind: OpKind, a: unknown): Promise<unknown> {
+  const before = await sync.sendNow().catch((e: Error) => ({ stoppedReason: e.message }) as { stoppedReason: string | null })
+  const st = await sync.status()
+  if (before.stoppedReason || st.pending > 0)
+    throw new Error('المسح النهائي محتاج النت شغال وكل العمليات اللي قبله وصلت السحابة. جرب تاني لما النت يرجع، أو أرشف الصنف بدل المسح.')
+  const r = await recordOp(s, kind, a, 'SHOP', app.getVersion())
+  await sync.sendNow().catch(() => undefined)
+  return r
 }
 
 /** Every IPC method. Names not listed in READ_ONLY mark data as changed (for automatic backups). */
@@ -429,6 +456,8 @@ const handlers: Record<string, Handler> = {
   'backup.openFolder': async () => shell.openPath(config.backupDir),
   'health.check': (deep?: boolean) => need().health.check(!!deep && config.mode === 'local'),
   'system.reset': async (a: { keepCatalog: boolean; confirm: string }) => {
+    // with the sync on, wiping the shop would not wipe the cloud, and the next pull would bring it all back
+    if (syncRecording) throw new Error('مسح كل البيانات مقفول بعد ما المزامنة بدأت. لو محتاج تبدأ من جديد، كلمني الأول.')
     const res = await resetAllData(need(), config, { keepCatalog: !!a.keepCatalog, confirm: String(a.confirm ?? '') })
     await connect()
     if (!services) throw new Error(`تم المسح لكن تعذر الاتصال بقاعدة البيانات الجديدة: ${connectError}`)
@@ -553,14 +582,46 @@ else {
   })
 }
 
+/** Before closing: operations not yet in the cloud? Offer to wait a minute while they are sent. */
+async function sendBeforeQuit(): Promise<void> {
+  if (!services || !syncRecording || config.mode !== 'local') return
+  try {
+    let st = await sync.status()
+    if (st.pending === 0) return
+    const parent = win && !win.isDestroyed() ? win : null
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      buttons: ['استنى لحد ما تتبعت', 'اقفل دلوقتي'],
+      defaultId: 0,
+      cancelId: 1,
+      title: 'عمليات لسه ما وصلتش السحابة',
+      message: `فيه ${st.pending} عمليات لسه ما وصلتش السحابة.`,
+      detail: 'سيب الجهاز مفتوح دقيقة لحد ما تتبعت. لو قفلت دلوقتي مش هتضيع، وهتتبعت أول ما السيستم يفتح والنت شغال.'
+    }
+    const choice = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)
+    if (choice.response !== 0) return
+    const deadline = Date.now() + 60_000
+    while (Date.now() < deadline) {
+      await sync.sendNow().catch(() => undefined)
+      st = await sync.status()
+      if (st.pending === 0) return
+      await new Promise((r) => setTimeout(r, 3000))
+    }
+  } catch (e) {
+    log('send before quit failed', (e as Error).message)
+  }
+}
+
 app.on('before-quit', (e) => {
-  if (quitting || !services || !dirty || config.mode !== 'local') return
+  if (quitting || !services || config.mode !== 'local') return
+  if (!dirty && !syncRecording) return
   e.preventDefault()
   quitting = true
-  services.backup
-    .backup('AUTO')
+  sendBeforeQuit()
+    .then(() => (dirty ? services!.backup.backup('AUTO') : undefined))
     .catch((err) => log('exit backup failed', (err as Error).message))
     .finally(async () => {
+      await sync.close().catch(() => undefined)
       await services?.db.close().catch(() => undefined)
       app.quit()
     })

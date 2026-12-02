@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { BarChart3, Cloud, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
@@ -28,6 +28,50 @@ const NAV = [
   { to: '/settings', label: 'الإعدادات', icon: SettingsIcon },
   { to: '/cloud-db', label: 'الاتصال بالسحابة', icon: Cloud }
 ]
+
+interface SyncLineStatus {
+  pending: number
+  conflict: number
+  lastAttemptAt: string | null
+  lastError: string | null
+}
+
+/** Shop computer: is everything in the cloud? Refreshes every 10 seconds. */
+function SyncLine({ initial }: { initial: NonNullable<AppStatus['sync']> }) {
+  const [st, setSt] = useState<{ pending: number; conflict: number; online: boolean | null }>(initial)
+  useEffect(() => {
+    let alive = true
+    const tick = () =>
+      api<SyncLineStatus | null>('sync.status')
+        .then((r) => alive && r && setSt({ pending: r.pending, conflict: r.conflict, online: r.lastAttemptAt ? !r.lastError : null }))
+        .catch(() => undefined)
+    const t = setInterval(tick, 10_000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [])
+  const offline = st.online === false
+  const text = offline
+    ? `أوفلاين — ${st.pending} عمليات مستنية تتبعت`
+    : st.pending > 0
+      ? `جاري الإرسال — ${st.pending} عمليات مستنية`
+      : 'كل حاجة وصلت السحابة'
+  return (
+    <NavLink to="/cloud-db" className="mt-2 block rounded-md hover:text-white">
+      <div className="flex items-center gap-1.5">
+        <span className={cx('size-2 rounded-full', offline ? 'bg-amber-400' : st.pending > 0 ? 'bg-sky-400' : 'bg-emerald-400')} />
+        <span>{text}</span>
+      </div>
+      {st.conflict > 0 && (
+        <div className="mt-1 flex items-center gap-1.5 font-semibold text-red-300">
+          <span className="grid min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] text-white">{st.conflict}</span>
+          تعارضات محتاجة قرارك
+        </div>
+      )}
+    </NavLink>
+  )
+}
 
 /** Screens that belong to the shop computer only (its own SQL Server). */
 const SHOP_ONLY = new Set(['/backup'])
@@ -76,6 +120,7 @@ export function App() {
             </span>
           </div>
           {s.mode === 'local' && <div className="mt-1">آخر نسخة احتياطية: {s.lastBackup ? new Date(s.lastBackup).toLocaleString('ar-EG') : '—'}</div>}
+          {s.sync && <SyncLine initial={s.sync} />}
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">

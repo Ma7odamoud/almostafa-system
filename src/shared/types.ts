@@ -360,4 +360,6 @@ export interface AppStatus {
   mirrorDir: string | null
   shopName: string
   weekStart: number
+  /** Shop computer with sync started: what is still waiting for the cloud. Null when the sync is not on. */
+  sync: { pending: number; conflict: number; online: boolean | null; lastError: string | null } | null
 }

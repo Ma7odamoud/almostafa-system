@@ -47,6 +47,19 @@ export function Settings({ status, onReload }: { status: AppStatus; onReload: ()
 }
 
 function ResetData({ onDone }: { onDone: () => void }) {
+  const sync = useAsync(() => api<{ recording: boolean } | null>('sync.status').catch(() => null), [])
+  if (sync.data?.recording)
+    return (
+      <Card className="mt-4" title="بدء من جديد — مسح كل البيانات">
+        <Notice tone="warn">
+          الزرار ده اتقفل بعد ما المزامنة مع السحابة بدأت: المسح هنا ما بيمسحش السحابة، والبيانات كانت هترجع تاني مع المزامنة.
+        </Notice>
+      </Card>
+    )
+  return <ResetDataCard onDone={onDone} />
+}
+
+function ResetDataCard({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false)
   const [keep, setKeep] = useState(true)
   const [word, setWord] = useState('')
