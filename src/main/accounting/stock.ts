@@ -7,6 +7,7 @@
  */
 import { wacIssueCost } from '@shared/money'
 import { AppError, type Queryable } from '../db/sqlserver'
+import { insertRow, sqlNow } from '../sync/context'
 
 export type MovementKind =
   | 'OPENING'
@@ -96,25 +97,21 @@ export async function moveStock(q: Queryable, m: MovementInput): Promise<Movemen
   if (qtyAfter < 0 || valueAfter < 0) throw new AppError('لا يمكن أن يصبح رصيد المخزون سالباً')
 
   await q.exec(
-    `UPDATE dbo.fabrics SET stock_qty = @qa, stock_value = @va, updated_at = SYSDATETIME() WHERE id = @id`,
+    `UPDATE dbo.fabrics SET stock_qty = @qa, stock_value = @va, updated_at = ${sqlNow()} WHERE id = @id`,
     { qa: qtyAfter, va: valueAfter, id: m.fabricId }
   )
-  await q.exec(
-    `INSERT INTO dbo.stock_movements(fabric_id, business_date, kind, qty_delta, value_delta, ref_type, ref_id, qty_after, value_after, note)
-     VALUES (@f, @d, @k, @qd, @vd, @rt, @ri, @qa, @va, @n)`,
-    {
-      f: m.fabricId,
-      d: m.date,
-      k: m.kind,
-      qd: m.qtyDelta,
-      vd: valueDelta,
-      rt: m.refType ?? null,
-      ri: m.refId ?? null,
-      qa: qtyAfter,
-      va: valueAfter,
-      n: m.note ?? null
-    }
-  )
+  await insertRow(q, 'stock_movements', {
+    fabric_id: m.fabricId,
+    business_date: m.date,
+    kind: m.kind,
+    qty_delta: m.qtyDelta,
+    value_delta: valueDelta,
+    ref_type: m.refType ?? null,
+    ref_id: m.refId ?? null,
+    qty_after: qtyAfter,
+    value_after: valueAfter,
+    note: m.note ?? null
+  })
   return { value: Math.abs(valueDelta), qtyAfter, valueAfter }
 }
 
@@ -128,14 +125,14 @@ export async function reserve(q: Queryable, fabricId: number, delta: number): Pr
       `لا توجد كمية كافية لحجزها من "${f.name}": المتاح ${((f.stock_qty - f.reserved_qty) / 100).toFixed(2)} م والمطلوب ${(delta / 100).toFixed(2)} م`
     )
   }
-  await q.exec('UPDATE dbo.fabrics SET reserved_qty = @r, updated_at = SYSDATETIME() WHERE id = @id', { r: next, id: fabricId })
+  await q.exec(`UPDATE dbo.fabrics SET reserved_qty = @r, updated_at = ${sqlNow()} WHERE id = @id`, { r: next, id: fabricId })
 }
 
 export async function audit(q: Queryable, action: string, entity: string, entityId: number | null, details?: unknown): Promise<void> {
-  await q.exec('INSERT INTO dbo.audit_log(action, entity, entity_id, details) VALUES (@a, @e, @i, @d)', {
-    a: action,
-    e: entity,
-    i: entityId,
-    d: details === undefined ? null : JSON.stringify(details)
+  await insertRow(q, 'audit_log', {
+    action,
+    entity,
+    entity_id: entityId,
+    details: details === undefined ? null : JSON.stringify(details)
   })
 }

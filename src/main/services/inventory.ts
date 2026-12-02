@@ -1,6 +1,5 @@
 import { FabricInput, FabricListInput, FabricUpdateInput, NamedInput, StockAdjustInput, ListFilterInput } from '@shared/contracts'
 import { lineAmount, wacIssueCost } from '@shared/money'
-import { today } from '@shared/dates'
 import type { Fabric, Lookup, Paged, StockMovement } from '@shared/types'
 import { AppError, type Database, type Queryable } from '../db/sqlserver'
 
@@ -11,6 +10,7 @@ import { AppError, type Database, type Queryable } from '../db/sqlserver'
 const OPENING_ONLY = (fid: string) => `NOT EXISTS (SELECT 1 FROM dbo.stock_movements m WHERE m.fabric_id = ${fid} AND m.kind <> 'OPENING')
               AND NOT EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = ${fid} AND l.state <> 'RELEASED')`
 import { audit, lockFabric, moveStock } from '../accounting/stock'
+import { businessToday, insertRow, sqlNow } from '../sync/context'
 
 export const FABRIC_SELECT = `
   SELECT f.id, f.sku, f.name, f.type_id, t.name AS type_name, f.supplier_id, s.name AS supplier_name,
@@ -33,8 +33,7 @@ async function resolveType(q: Queryable, typeId?: number | null, typeName?: stri
   if (!typeName) return null
   const existing = await q.one<{ id: number }>('SELECT id FROM dbo.fabric_types WHERE name = @n', { n: typeName })
   if (existing) return existing.id
-  const r = await q.one<{ id: number }>('INSERT INTO dbo.fabric_types(name) OUTPUT inserted.id VALUES (@n)', { n: typeName })
-  return r!.id
+  return insertRow(q, 'fabric_types', { name: typeName })
 }
 
 export class InventoryService {
@@ -63,22 +62,17 @@ export class InventoryService {
     const d = FabricInput.parse(input)
     const id = await this.db.tx(async (q) => {
       const typeId = await resolveType(q, d.typeId, d.typeName)
-      const r = await q.one<{ id: number }>(
-        `INSERT INTO dbo.fabrics(sku, name, type_id, supplier_id, last_purchase_cost, default_sell_price, initial_qty, low_stock_qty, notes)
-         OUTPUT inserted.id VALUES (@sku, @name, @type, @sup, @cost, @sell, @init, @low, @notes)`,
-        {
-          sku: d.sku,
-          name: d.name,
-          type: typeId,
-          sup: d.supplierId ?? null,
-          cost: d.purchaseCost,
-          sell: d.sellPrice ?? null,
-          init: d.initialQty,
-          low: d.lowStockQty ?? null,
-          notes: d.notes
-        }
-      )
-      const fabricId = r!.id
+      const fabricId = await insertRow(q, 'fabrics', {
+        sku: d.sku,
+        name: d.name,
+        type_id: typeId,
+        supplier_id: d.supplierId ?? null,
+        last_purchase_cost: d.purchaseCost,
+        default_sell_price: d.sellPrice ?? null,
+        initial_qty: d.initialQty,
+        low_stock_qty: d.lowStockQty ?? null,
+        notes: d.notes
+      })
       if (d.initialQty > 0) {
         await moveStock(q, {
           fabricId,
@@ -114,7 +108,7 @@ export class InventoryService {
       const typeId = await resolveType(q, d.typeId, d.typeName)
       await q.exec(
         `UPDATE dbo.fabrics SET sku=@sku, name=@name, type_id=@type, supplier_id=@sup, last_purchase_cost=@cost,
-                default_sell_price=@sell, low_stock_qty=@low, notes=@notes, updated_at=SYSDATETIME() WHERE id=@id`,
+                default_sell_price=@sell, low_stock_qty=@low, notes=@notes, updated_at=${sqlNow()} WHERE id=@id`,
         {
           id: d.id,
           sku: d.sku,
@@ -135,7 +129,7 @@ export class InventoryService {
         const qty = d.stockQty ?? b.stock_qty
         if (qty !== b.stock_qty || lineAmount(qty, d.purchaseCost) !== b.stock_value) await this.correctOpening(q, d.id, qty, d.purchaseCost)
       } else if (d.stockQty != null && d.stockQty !== b.stock_qty) {
-        await this.adjustIn(q, d.id, d.stockQty, d.date ?? today(), d.stockReason ?? 'تعديل الكمية من بيانات الصنف')
+        await this.adjustIn(q, d.id, d.stockQty, d.date ?? businessToday(), d.stockReason ?? 'تعديل الكمية من بيانات الصنف')
       }
     })
     return this.get(d.id)
@@ -151,7 +145,7 @@ export class InventoryService {
       `SELECT CONVERT(CHAR(10), MIN(business_date), 23) AS d FROM dbo.stock_movements WHERE fabric_id=@id AND kind='OPENING'`,
       { id: fabricId }
     )
-    const date = info!.d ?? today()
+    const date = info!.d ?? businessToday()
     const target = lineAmount(newQty, unitCost)
     const dq = newQty - f.stock_qty
     const dv = target - f.stock_value
@@ -200,7 +194,7 @@ export class InventoryService {
     await this.db.tx(async (q) => {
       const f = await lockFabric(q, id)
       if (archived && f.reserved_qty > 0) throw new AppError('لا يمكن أرشفة صنف عليه كمية محجوزة لطلبات تفصيل مفتوحة')
-      await q.exec('UPDATE dbo.fabrics SET is_archived=@a, updated_at=SYSDATETIME() WHERE id=@id', { a: archived, id })
+      await q.exec(`UPDATE dbo.fabrics SET is_archived=@a, updated_at=${sqlNow()} WHERE id=@id`, { a: archived, id })
       await audit(q, archived ? 'ARCHIVE' : 'UNARCHIVE', 'fabric', id)
     })
     return this.get(id)
@@ -285,8 +279,8 @@ export class InventoryService {
         await q.exec('UPDATE dbo.fabric_types SET name=@n WHERE id=@id', { n: name, id: input.id })
         return { id: input.id, name }
       }
-      const r = await q.one<{ id: number }>('INSERT INTO dbo.fabric_types(name) OUTPUT inserted.id VALUES (@n)', { n: name })
-      return { id: r!.id, name }
+      const id = await insertRow(q, 'fabric_types', { name })
+      return { id, name }
     })
   }
 
@@ -313,17 +307,13 @@ export class InventoryService {
         await q.exec('UPDATE dbo.suppliers SET name=@n, phone=@p, notes=@notes WHERE id=@id', { n: d.name, p: d.phone, notes: d.notes, id: d.id })
         return { id: d.id, name: d.name, phone: d.phone, notes: d.notes }
       }
-      const r = await q.one<{ id: number }>('INSERT INTO dbo.suppliers(name, phone, notes) OUTPUT inserted.id VALUES (@n, @p, @notes)', {
-        n: d.name,
-        p: d.phone,
-        notes: d.notes
-      })
-      return { id: r!.id, name: d.name, phone: d.phone, notes: d.notes }
+      const id = await insertRow(q, 'suppliers', { name: d.name, phone: d.phone, notes: d.notes })
+      return { id, name: d.name, phone: d.phone, notes: d.notes }
     })
   }
 
   async archiveSupplier(id: number, archived: boolean): Promise<void> {
-    await this.db.exec('UPDATE dbo.suppliers SET is_archived=@a WHERE id=@id', { a: archived, id })
+    await this.db.tx((q) => q.exec('UPDATE dbo.suppliers SET is_archived=@a WHERE id=@id', { a: archived, id }))
   }
 
   async customers(search?: string | null): Promise<Lookup[]> {
@@ -341,12 +331,8 @@ export class InventoryService {
         await q.exec('UPDATE dbo.customers SET name=@n, phone=@p, notes=@notes WHERE id=@id', { n: d.name, p: d.phone, notes: d.notes, id: d.id })
         return { id: d.id, name: d.name, phone: d.phone }
       }
-      const r = await q.one<{ id: number }>('INSERT INTO dbo.customers(name, phone, notes) OUTPUT inserted.id VALUES (@n, @p, @notes)', {
-        n: d.name,
-        p: d.phone,
-        notes: d.notes
-      })
-      return { id: r!.id, name: d.name, phone: d.phone }
+      const id = await insertRow(q, 'customers', { name: d.name, phone: d.phone, notes: d.notes })
+      return { id, name: d.name, phone: d.phone }
     })
   }
 }

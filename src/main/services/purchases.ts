@@ -4,6 +4,7 @@ import type { Paged, Purchase, PurchaseLine } from '@shared/types'
 import { AppError, type Database } from '../db/sqlserver'
 import { audit, lockFabric, moveStock } from '../accounting/stock'
 import { pageClause } from './common'
+import { insertRow } from '../sync/context'
 
 const HEADER = `
   SELECT p.id, p.purchase_no, p.supplier_id, s.name AS supplier_name, CONVERT(CHAR(10), p.business_date, 23) AS business_date,
@@ -21,18 +22,11 @@ export class PurchaseService {
       const lines = d.lines.map((l) => ({ ...l, total: lineAmount(l.qty, l.unitCost) }))
       const total = lines.reduce((a, l) => a + l.total, 0)
       const totalQty = lines.reduce((a, l) => a + l.qty, 0)
-      const h = await q.one<{ id: number }>(
-        `INSERT INTO dbo.purchases(supplier_id, business_date, total_qty, total, notes) OUTPUT inserted.id VALUES (@s, @d, @tq, @t, @n)`,
-        { s: d.supplierId ?? null, d: d.date, tq: totalQty, t: total, n: d.notes }
-      )
-      const pid = h!.id
+      const pid = await insertRow(q, 'purchases', { supplier_id: d.supplierId ?? null, business_date: d.date, total_qty: totalQty, total, notes: d.notes })
       for (const l of lines) {
         const f = await lockFabric(q, l.fabricId)
         if (f.is_archived) throw new AppError(`الصنف "${f.name}" مؤرشف`)
-        await q.exec(
-          `INSERT INTO dbo.purchase_lines(purchase_id, fabric_id, qty, unit_cost, line_total) VALUES (@p, @f, @q, @c, @t)`,
-          { p: pid, f: l.fabricId, q: l.qty, c: l.unitCost, t: l.total }
-        )
+        await insertRow(q, 'purchase_lines', { purchase_id: pid, fabric_id: l.fabricId, qty: l.qty, unit_cost: l.unitCost, line_total: l.total })
         await moveStock(q, { fabricId: l.fabricId, kind: 'PURCHASE', qtyDelta: l.qty, valueDelta: l.total, date: d.date, refType: 'PURCHASE', refId: pid })
         await q.exec('UPDATE dbo.fabrics SET last_purchase_cost=@c WHERE id=@f', { c: l.unitCost, f: l.fabricId })
       }
@@ -57,12 +51,15 @@ export class PurchaseService {
         'SELECT fabric_id, qty, unit_cost, line_total FROM dbo.purchase_lines WHERE purchase_id=@id',
         { id: d.id }
       )
-      const r = await q.one<{ id: number }>(
-        `INSERT INTO dbo.purchases(supplier_id, business_date, total_qty, total, reversal_of_id, reversal_reason, notes)
-         OUTPUT inserted.id VALUES (@s, @d, @tq, @t, @rev, @reason, @n)`,
-        { s: p.supplier_id, d: d.date, tq: -p.total_qty, t: -p.total, rev: d.id, reason: d.reason, n: `إلغاء فاتورة شراء` }
-      )
-      const rid = r!.id
+      const rid = await insertRow(q, 'purchases', {
+        supplier_id: p.supplier_id,
+        business_date: d.date,
+        total_qty: -p.total_qty,
+        total: -p.total,
+        reversal_of_id: d.id,
+        reversal_reason: d.reason,
+        notes: `إلغاء فاتورة شراء`
+      })
       for (const l of lines) {
         const res = await moveStock(q, {
           fabricId: l.fabric_id,
@@ -74,13 +71,7 @@ export class PurchaseService {
           refId: rid,
           note: d.reason
         })
-        await q.exec(`INSERT INTO dbo.purchase_lines(purchase_id, fabric_id, qty, unit_cost, line_total) VALUES (@p, @f, @q, @c, @t)`, {
-          p: rid,
-          f: l.fabric_id,
-          q: -l.qty,
-          c: l.unit_cost,
-          t: -res.value
-        })
+        await insertRow(q, 'purchase_lines', { purchase_id: rid, fabric_id: l.fabric_id, qty: -l.qty, unit_cost: l.unit_cost, line_total: -res.value })
       }
       await q.exec('UPDATE dbo.purchases SET reversed_by_id=@r WHERE id=@id', { r: rid, id: d.id })
       await audit(q, 'REVERSE', 'purchase', d.id, d)

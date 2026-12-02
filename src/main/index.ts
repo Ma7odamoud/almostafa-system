@@ -11,6 +11,8 @@ import { createServices, type Services } from './services'
 import { CloudBackupService } from './cloud/service'
 import { invoiceHtml, printHtml } from './printing'
 import { resetAllData } from './reset'
+import { OPS, recordOp, type OpKind } from './sync/ops'
+import { isRecording } from './sync/queue'
 
 let services: Services | null = null
 let connectError: string | null = null
@@ -19,6 +21,8 @@ let win: BrowserWindow | null = null
 let dirty = false
 let lastAutoBackup = 0
 let quitting = false
+/** Shop computer with sync switched on: every change also goes to the operation queue. */
+let syncRecording = false
 
 const log = (...a: unknown[]) => console.log('[almostafa]', ...a)
 
@@ -36,11 +40,14 @@ async function connect(): Promise<void> {
     }
     services = await createServices(activeDbConfig(config), () => ({ dir: config.backupDir, mirrorDir: config.mirrorDir, keepAuto: config.keepAuto }))
     connectError = null
+    // demo databases never record; the home computer writes to the cloud directly
+    syncRecording = config.mode === 'local' && !process.env.ALMOSTAFA_DB && (await isRecording(services.db))
     log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
     if (config.mode === 'local') void startupBackup()
   } catch (e) {
     connectError = (e as Error).message
     services = null
+    syncRecording = false
     log('connect failed', connectError)
   }
 }
@@ -177,6 +184,18 @@ function localDb(): Database {
   return need().db
 }
 
+/**
+ * A data-changing command. On the shop computer, once sync recording is switched on, it runs as a recorded
+ * operation: its effects and its queue row are saved in one transaction.
+ */
+function op(kind: OpKind): Handler {
+  return (a: unknown) => {
+    const s = need()
+    if (syncRecording) return recordOp(s, kind, a, 'SHOP', app.getVersion())
+    return (OPS[kind] as (s: Services, a: unknown) => Promise<unknown>)(s, a)
+  }
+}
+
 /** Every IPC method. Names not listed in READ_ONLY mark data as changed (for automatic backups). */
 const handlers: Record<string, Handler> = {
   // app
@@ -228,32 +247,32 @@ const handlers: Record<string, Handler> = {
   },
   // settings
   'settings.get': async () => need().settings.all(),
-  'settings.set': (a: Record<string, string>) => need().settings.set(a),
+  'settings.set': op('settings.set'),
   // inventory
   'fabrics.list': (a) => need().inventory.list(a ?? {}),
   'fabrics.get': (id: number) => need().inventory.get(id),
-  'fabrics.create': (a) => need().inventory.create(a),
-  'fabrics.update': (a) => need().inventory.update(a),
-  'fabrics.remove': (id: number) => need().inventory.remove(id),
-  'fabrics.archive': (a: { id: number; archived: boolean }) => need().inventory.setArchived(a.id, a.archived),
-  'fabrics.adjust': (a) => need().inventory.adjust(a),
+  'fabrics.create': op('fabrics.create'),
+  'fabrics.update': op('fabrics.update'),
+  'fabrics.remove': op('fabrics.remove'),
+  'fabrics.archive': op('fabrics.archive'),
+  'fabrics.adjust': op('fabrics.adjust'),
   'fabrics.movements': (a: { fabricId: number | null; filter: unknown }) => need().inventory.movements(a.fabricId, (a.filter ?? {}) as never),
   'types.list': () => need().inventory.types(),
-  'types.save': (a) => need().inventory.saveType(a),
-  'types.remove': (id: number) => need().inventory.deleteType(id),
+  'types.save': op('types.save'),
+  'types.remove': op('types.remove'),
   'suppliers.list': (all?: boolean) => need().inventory.suppliers(!!all),
-  'suppliers.save': (a) => need().inventory.saveSupplier(a),
-  'suppliers.archive': (a: { id: number; archived: boolean }) => need().inventory.archiveSupplier(a.id, a.archived),
+  'suppliers.save': op('suppliers.save'),
+  'suppliers.archive': op('suppliers.archive'),
   'customers.list': (search?: string) => need().inventory.customers(search),
-  'customers.save': (a) => need().inventory.saveCustomer(a),
+  'customers.save': op('customers.save'),
   // purchases
-  'purchases.create': (a) => need().purchases.create(a),
-  'purchases.reverse': (a) => need().purchases.reverse(a),
+  'purchases.create': op('purchases.create'),
+  'purchases.reverse': op('purchases.reverse'),
   'purchases.get': (id: number) => need().purchases.get(id),
   'purchases.list': (a) => need().purchases.list(a ?? {}),
   // sales
-  'sales.create': (a) => need().sales.create(a),
-  'sales.reverse': (a) => need().sales.reverse(a),
+  'sales.create': op('sales.create'),
+  'sales.reverse': op('sales.reverse'),
   'sales.get': (id: number) => need().sales.get(id),
   'sales.print': async (id: number) => {
     const s = need()
@@ -269,21 +288,21 @@ const handlers: Record<string, Handler> = {
   },
   'sales.list': (a) => need().sales.list(a ?? {}),
   // tailoring
-  'tailoring.save': (a) => need().tailoring.save(a),
-  'tailoring.status': (a) => need().tailoring.setStatus(a),
-  'tailoring.cancel': (a) => need().tailoring.cancel(a),
-  'tailoring.adjust': (a) => need().tailoring.adjust(a),
-  'tailoring.payment': (a) => need().tailoring.addPayment(a),
+  'tailoring.save': op('tailoring.save'),
+  'tailoring.status': op('tailoring.status'),
+  'tailoring.cancel': op('tailoring.cancel'),
+  'tailoring.adjust': op('tailoring.adjust'),
+  'tailoring.payment': op('tailoring.payment'),
   'tailoring.get': (id: number) => need().tailoring.get(id),
   'tailoring.list': (a) => need().tailoring.list(a ?? {}),
   // expenses
-  'expenses.create': (a) => need().expenses.create(a),
-  'expenses.reverse': (a) => need().expenses.reverse(a),
+  'expenses.create': op('expenses.create'),
+  'expenses.reverse': op('expenses.reverse'),
   'expenses.list': (a) => need().expenses.list(a ?? {}),
   'expenses.totals': (a) => need().expenses.totals(a),
   'categories.list': (all?: boolean) => need().expenses.categories(!!all),
-  'categories.save': (a) => need().expenses.saveCategory(a),
-  'categories.archive': (a: { id: number; archived: boolean }) => need().expenses.archiveCategory(a.id, a.archived),
+  'categories.save': op('categories.save'),
+  'categories.archive': op('categories.archive'),
   // reports
   'reports.summary': (a) => need().reports.summary(a),
   'reports.series': (a) => need().reports.series(a),

@@ -4,6 +4,7 @@ import type { Paged, Sale, SaleLine } from '@shared/types'
 import { AppError, type Database } from '../db/sqlserver'
 import { audit, lockFabric, moveStock } from '../accounting/stock'
 import { ensureCustomer, pageClause } from './common'
+import { insertRow } from '../sync/context'
 
 const HEADER = `
   SELECT s.id, s.invoice_no, s.customer_id, COALESCE(s.customer_name, c.name) AS customer_name,
@@ -56,22 +57,32 @@ export class SalesService {
       const totalQty = priced.reduce((a, l) => a + l.qty, 0)
 
       // 2) header with final totals (written exactly once)
-      const h = await q.one<{ id: number }>(
-        `INSERT INTO dbo.sales(customer_id, customer_name, customer_phone, business_date, total_qty, revenue, cost, profit, notes)
-         OUTPUT inserted.id VALUES (@c, @cn, @cp, @d, @tq, @r, @co, @p, @n)`,
-        { c: customerId, cn: d.customerName, cp: d.customerPhone, d: d.date, tq: totalQty, r: revenue, co: cost, p: revenue - cost, n: d.notes }
-      )
-      const saleId = h!.id
+      const saleId = await insertRow(q, 'sales', {
+        customer_id: customerId,
+        customer_name: d.customerName,
+        customer_phone: d.customerPhone,
+        business_date: d.date,
+        total_qty: totalQty,
+        revenue,
+        cost,
+        profit: revenue - cost,
+        notes: d.notes
+      })
 
       // 3) lines + stock movements (the ledger recomputes the same cost; any mismatch aborts everything)
       for (const l of priced) {
         const res = await moveStock(q, { fabricId: l.fabricId, kind: 'SALE', qtyDelta: -l.qty, date: d.date, refType: 'SALE', refId: saleId })
         if (res.value !== l.cost) throw new AppError('خطأ داخلي في حساب التكلفة — تم إلغاء العملية')
-        await q.exec(
-          `INSERT INTO dbo.sale_lines(sale_id, fabric_id, qty, unit_price, unit_cost, revenue, cost, profit)
-           VALUES (@s, @f, @q, @p, @uc, @r, @c, @pr)`,
-          { s: saleId, f: l.fabricId, q: l.qty, p: l.unitPrice, uc: perMeter(l.cost, l.qty), r: l.revenue, c: l.cost, pr: l.revenue - l.cost }
-        )
+        await insertRow(q, 'sale_lines', {
+          sale_id: saleId,
+          fabric_id: l.fabricId,
+          qty: l.qty,
+          unit_price: l.unitPrice,
+          unit_cost: perMeter(l.cost, l.qty),
+          revenue: l.revenue,
+          cost: l.cost,
+          profit: l.revenue - l.cost
+        })
       }
       await audit(q, 'CREATE', 'sale', saleId, d)
       return saleId
@@ -96,34 +107,35 @@ export class SalesService {
       if (s.reversal_of_id) throw new AppError('هذه فاتورة إلغاء ولا يمكن إلغاؤها')
       if (s.reversed_by_id) throw new AppError('تم إلغاء هذه الفاتورة من قبل')
       if (d.date < s.business_date) throw new AppError('تاريخ الإلغاء لا يمكن أن يكون قبل تاريخ الفاتورة')
-      const r = await q.one<{ id: number }>(
-        `INSERT INTO dbo.sales(customer_id, customer_name, customer_phone, business_date, total_qty, revenue, cost, profit, reversal_of_id, reversal_reason, notes)
-         OUTPUT inserted.id VALUES (@c, @cn, @cp, @d, @tq, @r, @co, @p, @rev, @reason, @n)`,
-        {
-          c: s.customer_id,
-          cn: s.customer_name,
-          cp: s.customer_phone,
-          d: d.date,
-          tq: -s.total_qty,
-          r: -s.revenue,
-          co: -s.cost,
-          p: -(s.revenue - s.cost),
-          rev: s.id,
-          reason: d.reason,
-          n: `إلغاء الفاتورة ${s.invoice_no}`
-        }
-      )
-      const rid = r!.id
+      const rid = await insertRow(q, 'sales', {
+        customer_id: s.customer_id,
+        customer_name: s.customer_name,
+        customer_phone: s.customer_phone,
+        business_date: d.date,
+        total_qty: -s.total_qty,
+        revenue: -s.revenue,
+        cost: -s.cost,
+        profit: -(s.revenue - s.cost),
+        reversal_of_id: s.id,
+        reversal_reason: d.reason,
+        notes: `إلغاء الفاتورة ${s.invoice_no}`
+      })
       const lines = await q.query<{ fabric_id: number; qty: number; unit_price: number; unit_cost: number; revenue: number; cost: number }>(
         'SELECT fabric_id, qty, unit_price, unit_cost, revenue, cost FROM dbo.sale_lines WHERE sale_id=@id ORDER BY id',
         { id: s.id }
       )
       for (const l of lines) {
         await moveStock(q, { fabricId: l.fabric_id, kind: 'SALE_REVERSAL', qtyDelta: l.qty, valueDelta: l.cost, date: d.date, refType: 'SALE', refId: rid, note: d.reason })
-        await q.exec(
-          `INSERT INTO dbo.sale_lines(sale_id, fabric_id, qty, unit_price, unit_cost, revenue, cost, profit) VALUES (@s, @f, @q, @p, @uc, @r, @c, @pr)`,
-          { s: rid, f: l.fabric_id, q: -l.qty, p: l.unit_price, uc: l.unit_cost, r: -l.revenue, c: -l.cost, pr: -(l.revenue - l.cost) }
-        )
+        await insertRow(q, 'sale_lines', {
+          sale_id: rid,
+          fabric_id: l.fabric_id,
+          qty: -l.qty,
+          unit_price: l.unit_price,
+          unit_cost: l.unit_cost,
+          revenue: -l.revenue,
+          cost: -l.cost,
+          profit: -(l.revenue - l.cost)
+        })
       }
       await q.exec('UPDATE dbo.sales SET reversed_by_id=@r WHERE id=@id', { r: rid, id: s.id })
       await audit(q, 'REVERSE', 'sale', s.id, d)

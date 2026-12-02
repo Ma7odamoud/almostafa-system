@@ -11,6 +11,7 @@ import type { Paged, TailoringEntry, TailoringLine, TailoringOrder, TailoringPay
 import { AppError, type Database, type Queryable } from '../db/sqlserver'
 import { audit, moveStock, reserve } from '../accounting/stock'
 import { ensureCustomer, pageClause } from './common'
+import { insertRow, sqlNow } from '../sync/context'
 
 /**
  * Tailoring accounting (decisions D2/D3/D4):
@@ -124,7 +125,7 @@ export class TailoringService {
         await q.exec(
           `UPDATE dbo.tailoring_orders SET customer_id=@c, customer_name=@cn, customer_phone=@cp, description=@desc, fabric_source=@src,
                   suit_price=@price, tailor_fee=@fee, extra_costs=@extra, order_date=@od, due_date=@dd, measurements=@m, notes=@n,
-                  updated_at=SYSDATETIME()
+                  updated_at=${sqlNow()}
             WHERE id=@id`,
           {
             id: orderId,
@@ -158,34 +159,25 @@ export class TailoringService {
         }
         await audit(q, 'UPDATE', 'tailoring', orderId, d)
       } else {
-        const r = await q.one<{ id: number }>(
-          `INSERT INTO dbo.tailoring_orders(customer_id, customer_name, customer_phone, description, fabric_source, suit_price, tailor_fee,
-                  extra_costs, status, order_date, due_date, measurements, notes)
-           OUTPUT inserted.id VALUES (@c, @cn, @cp, @desc, @src, @price, @fee, @extra, 'PENDING', @od, @dd, @m, @n)`,
-          {
-            c: customerId,
-            cn: d.customerName,
-            cp: d.customerPhone,
-            desc: d.description,
-            src: d.fabricSource,
-            price: d.suitPrice,
-            fee: d.tailorFee,
-            extra: d.extraCosts,
-            od: d.orderDate,
-            dd: d.dueDate ?? null,
-            m: d.measurements,
-            n: d.notes
-          }
-        )
-        orderId = r!.id
+        orderId = await insertRow(q, 'tailoring_orders', {
+          customer_id: customerId,
+          customer_name: d.customerName,
+          customer_phone: d.customerPhone,
+          description: d.description,
+          fabric_source: d.fabricSource,
+          suit_price: d.suitPrice,
+          tailor_fee: d.tailorFee,
+          extra_costs: d.extraCosts,
+          status: 'PENDING',
+          order_date: d.orderDate,
+          due_date: d.dueDate ?? null,
+          measurements: d.measurements,
+          notes: d.notes
+        })
         await this.reserveLines(q, orderId, d.lines)
         if (d.deposit > 0) {
           if (d.deposit > d.suitPrice) throw new AppError('العربون أكبر من سعر البدلة')
-          await q.exec(`INSERT INTO dbo.tailoring_payments(order_id, business_date, kind, amount, note) VALUES (@o, @d, 'DEPOSIT', @a, N'عربون')`, {
-            o: orderId,
-            d: d.orderDate,
-            a: d.deposit
-          })
+          await insertRow(q, 'tailoring_payments', { order_id: orderId, business_date: d.orderDate, kind: 'DEPOSIT', amount: d.deposit, note: 'عربون' })
         }
         await audit(q, 'CREATE', 'tailoring', orderId, d)
       }
@@ -200,11 +192,7 @@ export class TailoringService {
       if (!f) throw new AppError('صنف القماش غير موجود')
       if (f.is_archived) throw new AppError(`الصنف "${f.name}" مؤرشف`)
       await reserve(q, l.fabricId, l.qty)
-      await q.exec(`INSERT INTO dbo.tailoring_fabric_lines(order_id, fabric_id, qty, state) VALUES (@o, @f, @q, 'RESERVED')`, {
-        o: orderId,
-        f: l.fabricId,
-        q: l.qty
-      })
+      await insertRow(q, 'tailoring_fabric_lines', { order_id: orderId, fabric_id: l.fabricId, qty: l.qty, state: 'RESERVED' })
     }
   }
 
@@ -221,14 +209,14 @@ export class TailoringService {
       if (d.status === 'IN_PROGRESS') {
         if (from !== 'PENDING') throw new AppError(`لا يمكن الانتقال إلى "جاري التنفيذ" من "${STATUS_AR[from]}"`)
         await this.consume(q, o, d.date)
-        await q.exec(`UPDATE dbo.tailoring_orders SET status='IN_PROGRESS', started_date=@d, updated_at=SYSDATETIME() WHERE id=@id`, { d: d.date, id: o.id })
+        await q.exec(`UPDATE dbo.tailoring_orders SET status='IN_PROGRESS', started_date=@d, updated_at=${sqlNow()} WHERE id=@id`, { d: d.date, id: o.id })
       } else if (d.status === 'COMPLETED') {
         if (from !== 'PENDING' && from !== 'IN_PROGRESS') throw new AppError(`الطلب بالفعل "${STATUS_AR[from]}"`)
         await this.complete(q, o, d.date, from === 'PENDING')
       } else if (d.status === 'DELIVERED') {
         if (from === 'PENDING' || from === 'IN_PROGRESS') await this.complete(q, o, d.date, from === 'PENDING')
         else if (o.completed_date && d.date < o.completed_date) throw new AppError('تاريخ التسليم قبل تاريخ الاكتمال')
-        await q.exec(`UPDATE dbo.tailoring_orders SET status='DELIVERED', delivered_date=@d, updated_at=SYSDATETIME() WHERE id=@id`, { d: d.date, id: o.id })
+        await q.exec(`UPDATE dbo.tailoring_orders SET status='DELIVERED', delivered_date=@d, updated_at=${sqlNow()} WHERE id=@id`, { d: d.date, id: o.id })
       }
       await audit(q, 'STATUS', 'tailoring', o.id, { from, to: d.status, date: d.date })
     })
@@ -270,13 +258,18 @@ export class TailoringService {
     )
     const fabricCost = fc!.c
     const tailoringCost = o.tailor_fee + o.extra_costs
+    await insertRow(q, 'tailoring_entries', {
+      order_id: o.id,
+      business_date: date,
+      kind: 'RECOGNITION',
+      revenue: o.suit_price,
+      fabric_cost: fabricCost,
+      tailoring_cost: tailoringCost,
+      profit: o.suit_price - fabricCost - tailoringCost,
+      note: `اكتمال الطلب ${o.order_no}`
+    })
     await q.exec(
-      `INSERT INTO dbo.tailoring_entries(order_id, business_date, kind, revenue, fabric_cost, tailoring_cost, profit, note)
-       VALUES (@o, @d, 'RECOGNITION', @r, @fc, @tc, @p, @n)`,
-      { o: o.id, d: date, r: o.suit_price, fc: fabricCost, tc: tailoringCost, p: o.suit_price - fabricCost - tailoringCost, n: `اكتمال الطلب ${o.order_no}` }
-    )
-    await q.exec(
-      `UPDATE dbo.tailoring_orders SET status='COMPLETED', completed_date=@d, started_date=COALESCE(started_date, @sd), updated_at=SYSDATETIME() WHERE id=@id`,
+      `UPDATE dbo.tailoring_orders SET status='COMPLETED', completed_date=@d, started_date=COALESCE(started_date, @sd), updated_at=${sqlNow()} WHERE id=@id`,
       { d: date, sd: needsStart ? date : null, id: o.id }
     )
   }
@@ -318,24 +311,25 @@ export class TailoringService {
         }
       }
       if (wasted > 0 || d.sunkCost > 0) {
-        await q.exec(
-          `INSERT INTO dbo.tailoring_entries(order_id, business_date, kind, revenue, fabric_cost, tailoring_cost, profit, note)
-           VALUES (@o, @d, 'CANCEL_LOSS', 0, @fc, @tc, @p, @n)`,
-          { o: o.id, d: d.date, fc: wasted, tc: d.sunkCost, p: -(wasted + d.sunkCost), n: `خسارة إلغاء الطلب ${o.order_no}: ${d.reason}` }
-        )
+        await insertRow(q, 'tailoring_entries', {
+          order_id: o.id,
+          business_date: d.date,
+          kind: 'CANCEL_LOSS',
+          revenue: 0,
+          fabric_cost: wasted,
+          tailoring_cost: d.sunkCost,
+          profit: -(wasted + d.sunkCost),
+          note: `خسارة إلغاء الطلب ${o.order_no}: ${d.reason}`
+        })
       }
       if (d.refundDeposit) {
         const paid = (await q.one<{ p: number }>('SELECT ISNULL(SUM(amount),0) AS p FROM dbo.tailoring_payments WHERE order_id=@id', { id: o.id }))!.p
         if (paid > 0) {
-          await q.exec(`INSERT INTO dbo.tailoring_payments(order_id, business_date, kind, amount, note) VALUES (@o, @d, 'REFUND', @a, N'رد العربون عند الإلغاء')`, {
-            o: o.id,
-            d: d.date,
-            a: -paid
-          })
+          await insertRow(q, 'tailoring_payments', { order_id: o.id, business_date: d.date, kind: 'REFUND', amount: -paid, note: 'رد العربون عند الإلغاء' })
         }
       }
       await q.exec(
-        `UPDATE dbo.tailoring_orders SET status='CANCELLED', cancelled_date=@d, cancel_reason=@r, updated_at=SYSDATETIME() WHERE id=@id`,
+        `UPDATE dbo.tailoring_orders SET status='CANCELLED', cancelled_date=@d, cancel_reason=@r, updated_at=${sqlNow()} WHERE id=@id`,
         { d: d.date, r: d.reason, id: o.id }
       )
       await audit(q, 'CANCEL', 'tailoring', o.id, d)
@@ -357,11 +351,16 @@ export class TailoringService {
       )
       if (tot!.r + d.revenueDelta < 0) throw new AppError('لا يمكن أن يصبح إيراد الطلب سالباً')
       if (tot!.tc + d.tailoringCostDelta < 0) throw new AppError('لا يمكن أن تصبح تكلفة التفصيل سالبة')
-      await q.exec(
-        `INSERT INTO dbo.tailoring_entries(order_id, business_date, kind, revenue, fabric_cost, tailoring_cost, profit, note)
-         VALUES (@o, @d, 'ADJUSTMENT', @r, 0, @tc, @p, @n)`,
-        { o: o.id, d: d.date, r: d.revenueDelta, tc: d.tailoringCostDelta, p: d.revenueDelta - d.tailoringCostDelta, n: d.note }
-      )
+      await insertRow(q, 'tailoring_entries', {
+        order_id: o.id,
+        business_date: d.date,
+        kind: 'ADJUSTMENT',
+        revenue: d.revenueDelta,
+        fabric_cost: 0,
+        tailoring_cost: d.tailoringCostDelta,
+        profit: d.revenueDelta - d.tailoringCostDelta,
+        note: d.note
+      })
       await audit(q, 'ADJUST', 'tailoring', o.id, d)
     })
     return this.get(d.id)
@@ -383,12 +382,12 @@ export class TailoringService {
         if (o.status === 'CANCELLED') throw new AppError('الطلب ملغي')
         if (s!.paid + d.amount > due) throw new AppError(`المبلغ أكبر من المتبقي (${((due - s!.paid) / 100).toFixed(2)} ج.م)`)
       }
-      await q.exec(`INSERT INTO dbo.tailoring_payments(order_id, business_date, kind, amount, note) VALUES (@o, @d, @k, @a, @n)`, {
-        o: o.id,
-        d: d.date,
-        k: d.kind,
-        a: d.kind === 'REFUND' ? -d.amount : d.amount,
-        n: d.note
+      await insertRow(q, 'tailoring_payments', {
+        order_id: o.id,
+        business_date: d.date,
+        kind: d.kind,
+        amount: d.kind === 'REFUND' ? -d.amount : d.amount,
+        note: d.note
       })
       await audit(q, 'PAYMENT', 'tailoring', o.id, d)
     })
