@@ -7,12 +7,15 @@ import { CloudDatabase } from '../cloud/clouddb'
 import { AppError, type DbConfig } from '../db/sqlserver'
 import { createServices, type Services } from '../services'
 import { cloudMark, pullChanges, setPullMark, type PullResult } from './pull'
+import { processInbox, shopRecorder, type InboxResult } from './inbox'
 import { pushQueue, type PushResult } from './push'
 import { isRecording, queueCounts, setRecording, type QueueCounts } from './queue'
 
 export interface SyncResult extends PushResult {
   /** What came back from the cloud (null when it was not asked this time). */
   pulled: PullResult | null
+  /** Orders and customers recorded from the customers app in this pass. */
+  inbox?: InboxResult | null
 }
 
 export interface SyncStatus extends QueueCounts {
@@ -152,17 +155,19 @@ export class SyncEngine {
     this.lastAttemptAt = new Date().toISOString()
     try {
       const cloud = await this.openCloud()
+      // what the customers app sent is recorded here first (as shop operations), then goes up with the rest
+      const inbox = await processInbox(s, cloud.db, shopRecorder(s, this.appVersion))
       const r = await pushQueue(s, cloud, { appVersion: this.appVersion })
       this.lastError = r.stoppedReason
       if (r.stoppedReason) {
         await this.failed()
-        return { ...r, pulled: null }
+        return { ...r, pulled: null, inbox }
       }
       // the shop's own changes went first; now what changed in the cloud comes back
       const pulled = await pullChanges(s, cloud)
       if (!pulled.waitingForQueue) this.lastPulledAt = new Date().toISOString()
       this.failures = 0
-      return { ...r, pulled }
+      return { ...r, pulled, inbox }
     } catch (e) {
       this.lastError = (e as Error).message
       await this.failed()

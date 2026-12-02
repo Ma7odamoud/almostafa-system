@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
-import { Ban, CheckCircle2, Coins, Pencil, PlayCircle, Plus, Scale, Search, Trash2, Truck } from 'lucide-react'
-import type { Fabric, Paged, TailoringOrder } from '@shared/types'
+import { useEffect, useMemo, useState } from 'react'
+import { Ban, Check, CheckCircle2, Coins, Pencil, PlayCircle, Plus, Scale, Search, Smartphone, Trash2, Truck, X } from 'lucide-react'
+import type { Customer, Fabric, Lookup, Paged, TailoringOrder } from '@shared/types'
+import { ITEM_TYPES, measurementsText, parseMeasurements } from '@shared/measurements'
 import { formatEGP, formatMeters, parseEGP, parseMeters, toInputEGP, toInputMeters, wacIssueCost } from '@shared/money'
 import { formatDateAr, today } from '@shared/dates'
 import { api, notifyChanged, useAsync, useDebounced } from '../lib/api'
@@ -18,6 +19,33 @@ export function Tailoring() {
   const [open, setOpen] = useState<number | null>(null)
   const q = useDebounced(search)
   const list = useAsync(() => api<Paged<TailoringOrder>>('tailoring.list', { page, pageSize: 50, status: status || null, search: q || null }), [page, status, q])
+  const { confirm } = useUi()
+  const { busy, run } = useAction()
+  const [doing, setDoing] = useState<number | null>(null)
+
+  /** "Done": completed and fully paid in one step (remaining 0, status changes, profit recorded). */
+  const completeAndPay = async (o: TailoringOrder) => {
+    const steps: string[] = []
+    if (o.status === 'PENDING' || o.status === 'IN_PROGRESS') steps.push(`هيتسجل الطلب «مكتمل» ويتحسب ربحه (${formatEGP(o.profit)}).`)
+    if (o.remaining > 0) steps.push(`هيتسجل سداد الباقي ${formatEGP(o.remaining)} بتاريخ النهارده، والمتبقي يبقى صفر.`)
+    const ok = await confirm({
+      title: `إكمال وسداد الطلب ${o.order_no}`,
+      body: (
+        <div>
+          {o.customer_name && <div className="mb-2 font-semibold">{o.customer_name}</div>}
+          <ul className="list-disc pr-5">{steps.map((x) => <li key={x}>{x}</li>)}</ul>
+        </div>
+      ),
+      confirmText: 'تمام، اكتمل واتدفع'
+    })
+    if (!ok) return
+    setDoing(o.id)
+    await run(async () => {
+      await api('tailoring.complete', { id: o.id, date: today() })
+      notifyChanged()
+    }, `الطلب ${o.order_no} اكتمل واتدفع بالكامل`)
+    setDoing(null)
+  }
 
   return (
     <>
@@ -69,14 +97,20 @@ export function Tailoring() {
                   <th>الربح</th>
                   <th>المتبقي</th>
                   <th>الحالة</th>
+                  <th className="w-24">إجراء</th>
                 </tr>
               </thead>
               <tbody>
                 {list.data.rows.map((o) => {
+                  const canFinish = ['PENDING', 'IN_PROGRESS'].includes(o.status) || (['COMPLETED', 'DELIVERED'].includes(o.status) && o.remaining > 0)
                   const late = o.due_date && o.due_date < today() && ['PENDING', 'IN_PROGRESS', 'COMPLETED'].includes(o.status)
                   return (
                     <tr key={o.id} className="clickable" onClick={() => setOpen(o.id)}>
-                      <td className="num font-semibold">{o.order_no}</td>
+                      <td className="num font-semibold">
+                        {o.order_no}
+                        {!!o.from_app && <Smartphone className="mr-1 inline size-3.5 text-ink-300" aria-label="من برنامج العملاء" />}
+                        {(o.item_count ?? 0) > 1 && <div className="text-[11px] font-normal text-ink-400">{o.item_types}</div>}
+                      </td>
                       <td>
                         {o.customer_name ?? '—'}
                         {o.customer_phone && <div className="num text-xs text-ink-400">{o.customer_phone}</div>}
@@ -92,6 +126,21 @@ export function Tailoring() {
                       </td>
                       <td>{o.remaining > 0 ? <Money v={o.remaining} className="font-semibold text-amber-700" /> : <span className="text-ink-300">—</span>}</td>
                       <td><Badge tone={STATUS_TONE[o.status]}>{STATUS_LABEL[o.status]}</Badge></td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        {canFinish && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            title="إكمال الطلب وسداد الباقي مرة واحدة"
+                            icon={<Check className="size-4" />}
+                            loading={busy && doing === o.id}
+                            disabled={busy && doing !== o.id}
+                            onClick={() => completeAndPay(o)}
+                          >
+                            تم
+                          </Button>
+                        )}
+                      </td>
                     </tr>
                   )
                 })}
@@ -101,7 +150,12 @@ export function Tailoring() {
           </>
         )}
       </Card>
-      {form && <OrderForm order={form === 'new' ? undefined : form} onClose={() => setForm(null)} onSaved={(id) => setOpen(id)} />}
+      {form &&
+        (form === 'new' || (form.status === 'PENDING' && (form.items?.length ?? 0) > 0) ? (
+          <ItemsOrderForm order={form === 'new' ? undefined : form} onClose={() => setForm(null)} onSaved={(id) => setOpen(id)} />
+        ) : (
+          <OrderForm order={form} onClose={() => setForm(null)} onSaved={(id) => setOpen(id)} />
+        ))}
       {open && <OrderDetail id={open} onClose={() => setOpen(null)} onEdit={(o) => setForm(o)} />}
     </>
   )
@@ -303,6 +357,314 @@ function OrderForm({ order, onClose, onSaved }: { order?: TailoringOrder; onClos
   )
 }
 
+// ---------------------------------------------------------------- form with items (one visit, several pieces)
+type FItem = {
+  key: number
+  itemType: string
+  other: string
+  fabricSource: 'STORE' | 'CUSTOMER'
+  fabricId: number | null
+  fabricName: string
+  qty: string
+  price: string
+  tailorFee: string
+  notes: string
+}
+
+const OTHER = '__other__'
+const emptyItem = (key: number): FItem => ({ key, itemType: 'بدلة', other: '', fabricSource: 'STORE', fabricId: null, fabricName: '', qty: '', price: '', tailorFee: '', notes: '' })
+
+function CustomerPicker({ value, onPick, onClear }: { value: Lookup | null; onPick: (c: Lookup) => void; onClear: () => void }) {
+  const [q, setQ] = useState('')
+  const dq = useDebounced(q)
+  const found = useAsync(() => (dq.trim() ? api<Lookup[]>('customers.list', dq.trim()) : Promise.resolve([] as Lookup[])), [dq])
+  if (value)
+    return (
+      <div className="flex h-10 items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm">
+        <span>
+          <b>{value.name}</b> {value.phone && <span className="num text-ink-500">{value.phone}</span>}
+        </span>
+        <button className="cursor-pointer text-ink-400 hover:text-ink-700" onClick={onClear} aria-label="اختيار عميل تاني">
+          <X className="size-4" />
+        </button>
+      </div>
+    )
+  return (
+    <div className="relative">
+      <Search className="absolute right-3 top-3 size-4 text-ink-300" />
+      <Input className="pr-9" placeholder="دور على عميل مسجل بالاسم أو الموبايل" value={q} onChange={(e) => setQ(e.target.value)} />
+      {!!found.data?.length && (
+        <div className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-ink-200 bg-white shadow-lg">
+          {found.data.map((c) => (
+            <button key={c.id} className="flex w-full cursor-pointer justify-between px-3 py-2 text-right text-sm hover:bg-ink-50" onClick={() => (onPick(c), setQ(''))}>
+              <span>{c.name}</span>
+              <span className="num text-ink-400">{c.phone}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ItemsOrderForm({ order, onClose, onSaved }: { order?: TailoringOrder; onClose: () => void; onSaved: (id: number) => void }) {
+  const fabrics = useAsync(() => api<Fabric[]>('fabrics.list', {}), [])
+  const [picked, setPicked] = useState<Lookup | null>(order?.customer_id ? { id: order.customer_id, name: order.customer_name ?? '', phone: order.customer_phone } : null)
+  const [v, setV] = useState({
+    customerName: '',
+    customerPhone: '',
+    orderDate: order?.order_date ?? today(),
+    dueDate: order?.due_date ?? '',
+    extraCosts: toInputEGP(order?.extra_costs) || '',
+    measurements: order?.measurements ?? '',
+    notes: order?.notes ?? '',
+    deposit: ''
+  })
+  const [items, setItems] = useState<FItem[]>(() =>
+    order?.items?.length
+      ? order.items.map((i) => {
+          const known = (ITEM_TYPES as readonly string[]).includes(i.item_type)
+          return {
+            key: i.id,
+            itemType: known ? i.item_type : OTHER,
+            other: known ? '' : i.item_type,
+            fabricSource: i.fabric_source,
+            fabricId: i.fabric_id,
+            fabricName: i.fabric_source === 'CUSTOMER' ? (i.fabric_name ?? '') : '',
+            qty: i.qty ? toInputMeters(i.qty) : '',
+            price: toInputEGP(i.price),
+            tailorFee: i.tailor_fee ? toInputEGP(i.tailor_fee) : '',
+            notes: i.notes ?? ''
+          }
+        })
+      : [emptyItem(1)]
+  )
+  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value })
+  const upd = (key: number, patch: Partial<FItem>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...patch } : x)))
+  const byId = useMemo(() => new Map((fabrics.data ?? []).map((f) => [f.id, f])), [fabrics.data])
+  const { busy, run } = useAction()
+
+  // the customer's saved measurements fill the order's measurements (still editable)
+  useEffect(() => {
+    if (!picked || order) return
+    api<Customer>('customers.get', picked.id)
+      .then((c) => {
+        const text = measurementsText(parseMeasurements(c.measurements), c.jacket_notes, c.trouser_notes)
+        if (text) setV((x) => ({ ...x, measurements: text }))
+      })
+      .catch(() => undefined)
+  }, [picked, order])
+
+  const calc = useMemo(() => {
+    const safe = (fn: () => number) => {
+      try {
+        return fn()
+      } catch {
+        return 0
+      }
+    }
+    let price = 0
+    let fee = 0
+    let fabricCost = 0
+    for (const i of items) {
+      price += safe(() => (i.price ? parseEGP(i.price) : 0))
+      fee += safe(() => (i.tailorFee ? parseEGP(i.tailorFee) : 0))
+      const f = i.fabricSource === 'STORE' && i.fabricId ? byId.get(i.fabricId) : null
+      const qty = safe(() => (i.qty ? parseMeters(i.qty) : 0))
+      if (f && qty && qty <= f.stock_qty && f.stock_qty > 0) fabricCost += wacIssueCost(f.stock_qty, f.stock_value, qty)
+    }
+    const extra = safe(() => (v.extraCosts ? parseEGP(v.extraCosts) : 0))
+    const deposit = safe(() => (v.deposit ? parseEGP(v.deposit) : 0))
+    return { price, fee, extra, fabricCost, deposit, profit: price - fabricCost - fee - extra }
+  }, [items, v, byId])
+
+  const save = () =>
+    run(async () => {
+      if (!picked && !v.customerName.trim() && !v.customerPhone.trim()) throw new Error('اختار العميل أو اكتب اسمه')
+      const payloadItems = items.map((i, n) => {
+        const label = `القطعة ${n + 1}`
+        const itemType = (i.itemType === OTHER ? i.other : i.itemType).trim()
+        if (!itemType) throw new Error(`${label}: اكتب نوع القطعة`)
+        if (i.fabricSource === 'STORE' && !i.fabricId) throw new Error(`${label}: اختار القماش من المخزن`)
+        const qty = i.qty ? parseMeters(i.qty, `${label}: عدد الأمتار`) : null
+        if (i.fabricSource === 'STORE' && !qty) throw new Error(`${label}: اكتب عدد الأمتار`)
+        return {
+          itemType,
+          fabricSource: i.fabricSource,
+          fabricId: i.fabricSource === 'STORE' ? i.fabricId : null,
+          fabricName: i.fabricSource === 'CUSTOMER' ? i.fabricName.trim() || null : null,
+          qty,
+          price: parseEGP(i.price, `${label}: السعر`),
+          tailorFee: i.tailorFee ? parseEGP(i.tailorFee, `${label}: تكلفة الترزي`) : 0,
+          notes: i.notes.trim() || null
+        }
+      })
+      if (!payloadItems.some((i) => i.price > 0)) throw new Error('اكتب سعر قطعة واحدة على الأقل')
+      const o = await api<TailoringOrder>('tailoring.save', {
+        id: order?.id ?? null,
+        customerId: picked?.id ?? null,
+        customerName: picked ? picked.name : v.customerName.trim() || null,
+        customerPhone: picked ? (picked.phone ?? null) : v.customerPhone.trim() || null,
+        items: payloadItems,
+        extraCosts: v.extraCosts ? parseEGP(v.extraCosts, 'التكاليف الإضافية') : 0,
+        orderDate: v.orderDate,
+        dueDate: v.dueDate || null,
+        measurements: v.measurements || null,
+        notes: v.notes || null,
+        deposit: !order && v.deposit ? parseEGP(v.deposit, 'العربون') : 0
+      })
+      notifyChanged()
+      onClose()
+      onSaved(o.id)
+    }, order ? 'تم حفظ التعديلات' : 'تم تسجيل الطلب وحجز القماش')
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={order ? `تعديل الطلب ${order.order_no}` : 'طلب تفصيل جديد'}
+      width="max-w-5xl"
+      footer={
+        <>
+          <Button onClick={onClose}>إلغاء</Button>
+          <Button variant="brand" loading={busy} onClick={save}>
+            حفظ الطلب
+          </Button>
+        </>
+      }
+    >
+      <h4 className="mb-2 font-bold">١. العميل</h4>
+      <div className="mb-4 grid grid-cols-3 gap-4">
+        <Field label="عميل مسجل" className="col-span-3 md:col-span-1">
+          <CustomerPicker value={picked} onPick={setPicked} onClear={() => setPicked(null)} />
+        </Field>
+        {!picked && (
+          <>
+            <Field label="أو اسم عميل جديد">
+              <Input value={v.customerName} onChange={set('customerName')} />
+            </Field>
+            <Field label="الموبايل">
+              <Input dir="ltr" value={v.customerPhone} onChange={set('customerPhone')} />
+            </Field>
+          </>
+        )}
+      </div>
+
+      <h4 className="mb-2 font-bold">٢. القطع المطلوبة</h4>
+      <div className="mb-2 space-y-3">
+        {items.map((i, n) => {
+          const f = i.fabricId ? byId.get(i.fabricId) : null
+          return (
+            <div key={i.key} className="rounded-lg border border-ink-200 border-r-4 border-r-brand-500 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <b>القطعة {n + 1}</b>
+                {items.length > 1 && (
+                  <Button size="sm" variant="danger" icon={<Trash2 className="size-4" />} onClick={() => setItems((xs) => xs.filter((x) => x.key !== i.key))}>
+                    حذف القطعة
+                  </Button>
+                )}
+              </div>
+              <div className="grid grid-cols-4 gap-3">
+                <Field label="نوع القطعة *">
+                  <Select value={i.itemType} onChange={(e) => upd(i.key, { itemType: e.target.value })}>
+                    {ITEM_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                    <option value={OTHER}>أخرى (اكتبها)</option>
+                  </Select>
+                  {i.itemType === OTHER && <Input className="mt-1" placeholder="اكتب نوع القطعة" value={i.other} onChange={(e) => upd(i.key, { other: e.target.value })} />}
+                </Field>
+                <Field label="القماش منين؟">
+                  <Select value={i.fabricSource} onChange={(e) => upd(i.key, { fabricSource: e.target.value as FItem['fabricSource'] })}>
+                    <option value="STORE">من مخزن المحل</option>
+                    <option value="CUSTOMER">قماش العميل</option>
+                  </Select>
+                </Field>
+                {i.fabricSource === 'STORE' ? (
+                  <Field label="القماش *" className="col-span-2" hint={f ? `المتاح: ${formatMeters(f.available_qty)}` : undefined}>
+                    <FabricPicker fabrics={fabrics.data ?? []} value={i.fabricId} onChange={(x) => upd(i.key, { fabricId: x?.id ?? null })} />
+                  </Field>
+                ) : (
+                  <Field label="نوع قماش العميل" className="col-span-2">
+                    <Input placeholder="مثلاً: صوف كحلي" value={i.fabricName} onChange={(e) => upd(i.key, { fabricName: e.target.value })} />
+                  </Field>
+                )}
+                <Field label={i.fabricSource === 'STORE' ? 'عدد الأمتار *' : 'عدد الأمتار'}>
+                  <NumInput suffix="متر" value={i.qty} onChange={(e) => upd(i.key, { qty: e.target.value })} />
+                </Field>
+                <Field label="سعر القطعة للعميل *">
+                  <NumInput suffix="ج.م" value={i.price} onChange={(e) => upd(i.key, { price: e.target.value })} />
+                </Field>
+                <Field label="تكلفة الترزي">
+                  <NumInput suffix="ج.م" value={i.tailorFee} onChange={(e) => upd(i.key, { tailorFee: e.target.value })} />
+                </Field>
+                <Field label="ملاحظات القطعة">
+                  <Input value={i.notes} onChange={(e) => upd(i.key, { notes: e.target.value })} />
+                </Field>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      <Button variant="brand" className="mb-4 w-full" icon={<Plus className="size-4" />} onClick={() => setItems((xs) => [...xs, emptyItem(Date.now())])}>
+        إضافة قطعة أخرى
+      </Button>
+
+      <h4 className="mb-2 font-bold">٣. التواريخ والدفع</h4>
+      <div className="grid grid-cols-4 gap-4">
+        <Field label="تاريخ الطلب">
+          <Input type="date" value={v.orderDate} onChange={set('orderDate')} />
+        </Field>
+        <Field label="تاريخ التسليم المتوقع">
+          <Input type="date" value={v.dueDate} onChange={set('dueDate')} />
+        </Field>
+        <Field label="تكاليف إضافية" hint="زراير، بطانة مشتراة، ...">
+          <NumInput suffix="ج.م" value={v.extraCosts} onChange={set('extraCosts')} />
+        </Field>
+        {!order ? (
+          <Field label="عربون مدفوع">
+            <NumInput suffix="ج.م" value={v.deposit} onChange={set('deposit')} />
+          </Field>
+        ) : (
+          <div />
+        )}
+      </div>
+
+      <div className="mt-4 grid grid-cols-5 gap-3 rounded-lg bg-ink-50 p-3 text-sm">
+        <div>
+          إجمالي الطلب
+          <div className="num mt-1 text-right font-bold">{formatEGP(calc.price)}</div>
+        </div>
+        <div>
+          تكلفة القماش <span className="text-xs text-ink-400">(تقديرية)</span>
+          <div className="num mt-1 text-right font-bold">{formatEGP(calc.fabricCost)}</div>
+        </div>
+        <div>
+          تكلفة الترزي والإضافات
+          <div className="num mt-1 text-right font-bold">{formatEGP(calc.fee + calc.extra)}</div>
+        </div>
+        <div>
+          الباقي على العميل
+          <div className="num mt-1 text-right font-bold">{formatEGP(calc.price - calc.deposit)}</div>
+        </div>
+        <div>
+          صافي الربح المتوقع
+          <div className={cx('num mt-1 text-right text-lg font-bold', calc.profit >= 0 ? 'text-emerald-700' : 'text-red-600')}>{formatEGP(calc.profit)}</div>
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-4">
+        <Field label="المقاسات" hint={picked ? 'اتملت من مقاسات العميل المحفوظة' : undefined}>
+          <Textarea value={v.measurements} onChange={set('measurements')} placeholder="الطول، الكتف، الصدر، الوسط، الكم..." />
+        </Field>
+        <Field label="ملاحظات">
+          <Textarea value={v.notes} onChange={set('notes')} />
+        </Field>
+      </div>
+    </Modal>
+  )
+}
+
 // ---------------------------------------------------------------- detail
 function OrderDetail({ id, onClose, onEdit }: { id: number; onClose: () => void; onEdit: (o: TailoringOrder) => void }) {
   const { data: o, reload } = useAsync(() => api<TailoringOrder>('tailoring.get', id), [id])
@@ -351,7 +713,7 @@ function OrderDetail({ id, onClose, onEdit }: { id: number; onClose: () => void;
       </div>
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
-        <Box label="سعر البدلة" v={o.suit_price} />
+        <Box label={o.items?.length ? 'سعر الطلب' : 'سعر البدلة'} v={o.suit_price} />
         <Box label={`تكلفة القماش${o.fabric_cost_is_estimate ? ' (تقديرية)' : ''}`} v={o.fabric_cost} />
         <Box label="حق الترزي" v={o.tailor_fee} />
         <Box label="تكاليف إضافية" v={o.extra_costs} />
@@ -412,6 +774,39 @@ function OrderDetail({ id, onClose, onEdit }: { id: number; onClose: () => void;
       {panel === 'payment' && <PaymentPanel order={o} date={date} onDone={() => (setPanel(null), reload())} />}
       {panel === 'adjust' && <AdjustPanel order={o} date={date} onDone={() => (setPanel(null), reload())} />}
       {panel === 'cancel' && <CancelPanel order={o} date={date} onDone={() => (setPanel(null), reload())} />}
+
+      {!!o.items?.length && (
+        <div className="mb-4">
+          <h4 className="mb-2 font-bold">القطع المطلوبة {!!o.from_app && <Badge tone="blue">اتسجل من برنامج العملاء</Badge>}</h4>
+          <table className="tbl rounded-lg border border-ink-200">
+            <thead>
+              <tr>
+                <th>القطعة</th>
+                <th>القماش</th>
+                <th>الأمتار</th>
+                <th>السعر</th>
+                <th>تكلفة الترزي</th>
+                <th>ملاحظات</th>
+              </tr>
+            </thead>
+            <tbody>
+              {o.items.map((i) => (
+                <tr key={i.id}>
+                  <td className="font-semibold">{i.item_type}</td>
+                  <td>
+                    {i.fabric_source === 'CUSTOMER' ? <Badge>قماش العميل</Badge> : null} {i.fabric_name ?? '—'}
+                    {i.sku && <span className="num text-xs text-ink-400"> {i.sku}</span>}
+                  </td>
+                  <td>{i.qty ? <Meters v={i.qty} /> : '—'}</td>
+                  <td><Money v={i.price} /></td>
+                  <td><Money v={i.tailor_fee} /></td>
+                  <td className="text-xs text-ink-500">{i.notes}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div>

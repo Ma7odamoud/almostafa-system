@@ -2,6 +2,7 @@ import { Database, type DbConfig } from '../db/sqlserver'
 import { migrate } from '../db/schema'
 import { ensureCloudIdRange } from '../sync/idrange'
 import { BackupService, type BackupOptions } from './backup'
+import { CustomerService } from './customers'
 import { ExpenseService } from './expenses'
 import { HealthService } from './health'
 import { InventoryService } from './inventory'
@@ -13,6 +14,7 @@ import { TailoringService } from './tailoring'
 export interface Services {
   db: Database
   inventory: InventoryService
+  customers: CustomerService
   purchases: PurchaseService
   sales: SalesService
   tailoring: TailoringService
@@ -71,6 +73,7 @@ export async function createServices(cfg: DbConfig, backupOpts: () => BackupOpti
     db,
     settings,
     inventory: new InventoryService(db),
+    customers: new CustomerService(db),
     purchases: new PurchaseService(db),
     sales: new SalesService(db),
     tailoring: new TailoringService(db),

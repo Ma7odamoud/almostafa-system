@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
-import { BarChart3, Cloud, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
+import { BarChart3, Cloud, Users, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import { api, useAsync } from './lib/api'
@@ -9,6 +9,7 @@ import { Dashboard } from './pages/Dashboard'
 import { Inventory } from './pages/Inventory'
 import { Sales } from './pages/Sales'
 import { Tailoring } from './pages/Tailoring'
+import { Customers } from './pages/Customers'
 import { Expenses } from './pages/Expenses'
 import { Reports } from './pages/Reports'
 import { Transactions } from './pages/Transactions'
@@ -22,6 +23,7 @@ const NAV = [
   { to: '/inventory', label: 'مخزن الأقمشة', icon: Package },
   { to: '/sales', label: 'مبيعات القماش', icon: ShoppingBag },
   { to: '/tailoring', label: 'طلبات التفصيل', icon: Scissors },
+  { to: '/customers', label: 'العملاء', icon: Users },
   { to: '/expenses', label: 'المصروفات', icon: Wallet },
   { to: '/reports', label: 'التقارير المالية', icon: BarChart3 },
   { to: '/transactions', label: 'سجل المعاملات', icon: History },
@@ -141,6 +143,7 @@ export function App() {
             <Route path="/inventory" element={<Inventory />} />
             <Route path="/sales" element={<Sales />} />
             <Route path="/tailoring" element={<Tailoring />} />
+            <Route path="/customers" element={<Customers />} />
             <Route path="/expenses" element={<Expenses />} />
             <Route path="/reports" element={<Reports weekStart={s.weekStart} />} />
             <Route path="/transactions" element={<Transactions />} />
