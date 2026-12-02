@@ -14,6 +14,7 @@ import { resetAllData } from './reset'
 import { OPS, isOpKind, recordOp, type OpKind } from './sync/ops'
 import { isRecording, shopIsSyncing } from './sync/queue'
 import { SyncEngine } from './sync/engine'
+import { WORKER_FLAG, installWorker, removeWorker, runSyncWorker, workerInfo } from './worker'
 
 let services: Services | null = null
 let connectError: string | null = null
@@ -22,6 +23,7 @@ let win: BrowserWindow | null = null
 let dirty = false
 let lastAutoBackup = 0
 let quitting = false
+const IS_WORKER = process.argv.includes(WORKER_FLAG)
 /** Shop computer with sync switched on: every change also goes to the operation queue. */
 let syncRecording = false
 /** A step that must not mix with new changes (starting the sync, a full upload) is running. */
@@ -315,6 +317,17 @@ const handlers: Record<string, Handler> = {
       syncRecording = st.recording
       return st
     }),
+  'sync.worker': () => workerInfo(config.mode === 'local' ? (services?.db ?? null) : null),
+  'sync.workerInstall': async () => {
+    localDb()
+    if (process.env.ALMOSTAFA_DB) throw new Error('نسخة التجربة ما تتزامنش مع السحابة')
+    installWorker()
+    return workerInfo(services?.db ?? null)
+  },
+  'sync.workerRemove': async () => {
+    removeWorker()
+    return workerInfo(services?.db ?? null)
+  },
   'sync.send': async () => {
     localDb()
     await sync.sendNow()
@@ -567,8 +580,11 @@ async function captureScreens(dir: string): Promise<void> {
   app.quit()
 }
 
-const single = app.requestSingleInstanceLock()
-if (!single) app.quit()
+const single = IS_WORKER || app.requestSingleInstanceLock()
+if (IS_WORKER) {
+  // background sync without a window (started at Windows sign-in); see worker.ts
+  void app.whenReady().then(runSyncWorker)
+} else if (!single) app.quit()
 else {
   app.on('second-instance', () => {
     if (win) {

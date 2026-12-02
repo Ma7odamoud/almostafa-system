@@ -177,6 +177,11 @@ export class SyncEngine {
     await this.dropCloud()
   }
 
+  /** How long to wait before the next try (longer after each failure). */
+  retryInMs(): number {
+    return Math.max(0, this.nextTryAt - Date.now()) || 15_000
+  }
+
   async close(): Promise<void> {
     await this.sending?.catch(() => undefined)
     await this.dropCloud()
