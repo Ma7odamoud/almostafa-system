@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { CheckCircle2, CloudUpload, GitCompare, Home, PlugZap, RefreshCw, Save, Send, Store, XCircle } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
@@ -292,14 +293,77 @@ function SyncCard({ enabled }: { enabled: boolean }) {
         <table className="w-full text-[13px]">
           <tbody>
             <Row k="عمليات مستنية تتبعت" v={<Badge tone={s.pending ? 'amber' : 'green'}>{s.pending}</Badge>} />
-            <Row k="تعارضات محتاجة قرارك" v={<Badge tone={s.conflict ? 'red' : 'green'}>{s.conflict}</Badge>} />
+            <Row
+              k="تعارضات محتاجة قرارك"
+              v={
+                s.conflict ? (
+                  <Link to="/sync-conflicts" className="underline">
+                    <Badge tone="red">{s.conflict}</Badge> افتح شاشة التعارضات
+                  </Link>
+                ) : (
+                  <Badge tone="green">0</Badge>
+                )
+              }
+            />
             <Row k="عمليات وصلت السحابة" v={s.sent} />
             <Row k="آخر إرسال ناجح" v={s.lastSentAt ?? '—'} />
             {s.lastError && <Row k="آخر مشكلة" v={<span className="text-red-600">{s.lastError}</span>} />}
           </tbody>
         </table>
       )}
+      {s?.recording && <WorkerRow />}
     </Card>
+  )
+}
+
+interface WorkerInfo {
+  installed: boolean
+  running: boolean
+  lastSeen: string | null
+  logFile: string
+}
+
+/** The background sync that keeps working when the system is closed (starts with Windows). */
+function WorkerRow() {
+  const info = useAsync(() => api<WorkerInfo>('sync.worker'), [])
+  const { busy, run } = useAction()
+  const { confirm } = useUi()
+  const w = info.data
+  if (!w) return null
+  return (
+    <div className="mt-4 border-t border-ink-100 pt-3 text-[13px] leading-6">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <b>المزامنة في الخلفية</b>
+        {w.installed ? (
+          <Badge tone={w.running ? 'green' : 'amber'}>{w.running ? 'شغالة' : 'متثبتة ومش شغالة دلوقتي'}</Badge>
+        ) : (
+          <Badge tone="gray">مش متثبتة</Badge>
+        )}
+      </div>
+      <p className="text-ink-500">
+        بتبعت العمليات وتجيب تغييرات السحابة كل ربع دقيقة، حتى والسيستم مقفول، وبتشتغل لوحدها أول ما تدخل على ويندوز.
+        {w.lastSeen && <> آخر مرة اشتغلت: {w.lastSeen}</>}
+      </p>
+      <div className="mt-2">
+        {w.installed ? (
+          <Button
+            size="sm"
+            variant="danger"
+            loading={busy}
+            onClick={async () => {
+              if (await confirm({ title: 'إيقاف المزامنة في الخلفية', body: 'العمليات هتتبعت بس والسيستم مفتوح.' }))
+                await run(async () => (await api('sync.workerRemove'), info.reload()))
+            }}
+          >
+            إيقاف المزامنة في الخلفية
+          </Button>
+        ) : (
+          <Button size="sm" icon={<RefreshCw className="size-4" />} loading={busy} onClick={() => run(async () => (await api('sync.workerInstall'), info.reload()))}>
+            شغّلها مع ويندوز
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }
 

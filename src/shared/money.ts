@@ -67,6 +67,18 @@ export function wacIssueCost(poolQty: Centimeters, poolValue: Piasters, qty: Cen
   return roundDiv(BigInt(poolValue) * BigInt(qty), BigInt(poolQty))
 }
 
+/**
+ * Cost of meters sold beyond the recorded balance (only when a shop sale reaches the cloud after the same
+ * fabric was sold elsewhere: the sale really happened, so it is recorded). What the balance covers is
+ * costed at weighted average; the rest at the last purchase price.
+ */
+export function shortIssueCost(poolQty: Centimeters, poolValue: Piasters, qty: Centimeters, lastUnitCost: Piasters): Piasters {
+  if (qty <= poolQty) return wacIssueCost(poolQty, poolValue, qty)
+  const covered = Math.max(poolQty, 0)
+  const coveredValue = covered > 0 ? Math.max(poolValue, 0) : 0
+  return coveredValue + lineAmount(qty - covered, lastUnitCost)
+}
+
 // ---------------------------------------------------------------- parsing (user input → integers)
 
 function parseDecimal(input: string | number, label: string): Decimal {

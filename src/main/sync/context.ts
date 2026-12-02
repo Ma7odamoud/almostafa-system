@@ -55,6 +55,8 @@ export class ReplayMismatchError extends AppError {
 
 export class OpContext implements TxObserver {
   readonly allocations: Allocation[] = []
+  /** Things the owner must look at although the operation was applied (e.g. a balance went negative). */
+  readonly notices: string[] = []
   private cursor = 0
   private txCount = 0
 
@@ -78,6 +80,8 @@ export class OpContext implements TxObserver {
     this.txCount++
     // one operation = one transaction; anything else could save half an operation
     if (this.txCount > 1) throw new AppError('خطأ داخلي: العملية بتفتح أكتر من معاملة')
+    // a recorded operation and a pull from the cloud never overlap (the pull takes this lock exclusively)
+    if (this.mode === 'record') await takeSyncLock(q, 'Shared')
     if (this.mode === 'replay') {
       const done = await q.one('SELECT 1 AS x FROM dbo.sync_applied_ops WITH (UPDLOCK, HOLDLOCK) WHERE op_id = @id', { id: this.info.opId })
       if (done) throw new AlreadyAppliedError(this.info.opId)
@@ -117,7 +121,32 @@ export class OpContext implements TxObserver {
 
 export const opStore = new AsyncLocalStorage<OpContext>()
 
+/**
+ * Lock inside the shop database between recording operations (shared) and applying cloud changes
+ * (exclusive). It is released with the transaction. The app and the sync worker may both run.
+ */
+export async function takeSyncLock(q: Queryable, mode: 'Shared' | 'Exclusive', timeoutMs = 60_000): Promise<void> {
+  const r = await q.one<{ rc: number }>(
+    `DECLARE @rc INT; EXEC @rc = sp_getapplock @Resource = N'almostafa_sync', @LockMode = @m, @LockOwner = 'Transaction', @LockTimeout = @t; SELECT @rc AS rc;`,
+    { m: mode, t: timeoutMs }
+  )
+  if (!r || r.rc < 0) throw new AppError('المزامنة مشغولة دلوقتي، جرب تاني بعد ثواني')
+}
+
 setTxObserverSource(() => opStore.getStore())
+
+/**
+ * A shop sale is a fact (the fabric left the shop). When it reaches the cloud after the same fabric was
+ * sold elsewhere, it is recorded anyway and the balance may go below zero; the owner then reviews it.
+ */
+export function shortageAllowed(): boolean {
+  const c = opStore.getStore()
+  return c?.mode === 'replay' && c.info.kind === 'sales.create'
+}
+
+export function addNotice(text: string): void {
+  opStore.getStore()?.notices.push(text)
+}
 
 /** Today, or the operation's own business day while an operation runs (so a replay next morning keeps the date). */
 export function businessToday(): string {
@@ -166,8 +195,13 @@ export function record<T>(info: Omit<OpInfo, 'opId' | 'recordedAt'> & { opId?: s
 }
 
 /** Run `fn` as the cloud's replay of a shop operation, giving each insert the shop's id and uid. */
-export function replay<T>(info: OpInfo, allocations: Allocation[], fn: () => Promise<T>): Promise<T> {
-  return opStore.run(new OpContext('replay', info, allocations), fn)
+export function replay<T>(info: OpInfo, allocations: Allocation[], fn: () => Promise<T>, notices?: string[]): Promise<T> {
+  const ctx = new OpContext('replay', info, allocations)
+  return opStore.run(ctx, async () => {
+    const r = await fn()
+    notices?.push(...ctx.notices)
+    return r
+  })
 }
 
 const SAFE_NAME = /^[a-z_]+$/

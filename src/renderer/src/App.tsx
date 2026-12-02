@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
-import { BarChart3, Cloud, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
+import { BarChart3, Cloud, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import { api, useAsync } from './lib/api'
@@ -15,6 +15,7 @@ import { Transactions } from './pages/Transactions'
 import { Backup } from './pages/Backup'
 import { Settings } from './pages/Settings'
 import { CloudDb, CloudLogin, type CloudSettingsView } from './pages/CloudDb'
+import { SyncConflicts } from './pages/SyncConflicts'
 
 const NAV = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard },
@@ -26,8 +27,53 @@ const NAV = [
   { to: '/transactions', label: 'سجل المعاملات', icon: History },
   { to: '/backup', label: 'النسخ الاحتياطي', icon: DatabaseBackup },
   { to: '/settings', label: 'الإعدادات', icon: SettingsIcon },
-  { to: '/cloud-db', label: 'الاتصال بالسحابة', icon: Cloud }
+  { to: '/cloud-db', label: 'الاتصال بالسحابة', icon: Cloud },
+  { to: '/sync-conflicts', label: 'تعارضات المزامنة', icon: GitMerge }
 ]
+
+interface SyncLineStatus {
+  pending: number
+  conflict: number
+  lastAttemptAt: string | null
+  lastError: string | null
+}
+
+/** Shop computer: is everything in the cloud? Refreshes every 10 seconds. */
+function SyncLine({ initial }: { initial: NonNullable<AppStatus['sync']> }) {
+  const [st, setSt] = useState<{ pending: number; conflict: number; online: boolean | null }>(initial)
+  useEffect(() => {
+    let alive = true
+    const tick = () =>
+      api<SyncLineStatus | null>('sync.status')
+        .then((r) => alive && r && setSt({ pending: r.pending, conflict: r.conflict, online: r.lastAttemptAt ? !r.lastError : null }))
+        .catch(() => undefined)
+    const t = setInterval(tick, 10_000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [])
+  const offline = st.online === false
+  const text = offline
+    ? `أوفلاين — ${st.pending} عمليات مستنية تتبعت`
+    : st.pending > 0
+      ? `جاري الإرسال — ${st.pending} عمليات مستنية`
+      : 'كل حاجة وصلت السحابة'
+  return (
+    <div className="mt-2">
+      <NavLink to="/cloud-db" className="flex items-center gap-1.5 rounded-md hover:text-white">
+        <span className={cx('size-2 rounded-full', offline ? 'bg-amber-400' : st.pending > 0 ? 'bg-sky-400' : 'bg-emerald-400')} />
+        <span>{text}</span>
+      </NavLink>
+      {st.conflict > 0 && (
+        <NavLink to="/sync-conflicts" className="mt-1 flex items-center gap-1.5 font-semibold text-red-300">
+          <span className="grid min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] text-white">{st.conflict}</span>
+          تعارضات محتاجة قرارك
+        </NavLink>
+      )}
+    </div>
+  )
+}
 
 /** Screens that belong to the shop computer only (its own SQL Server). */
 const SHOP_ONLY = new Set(['/backup'])
@@ -50,7 +96,7 @@ export function App() {
           </div>
         </div>
         <nav className="flex flex-1 flex-col gap-0.5 px-3">
-          {NAV.filter((n) => s.mode === 'local' || !SHOP_ONLY.has(n.to)).map((n) => (
+          {NAV.filter((n) => (s.mode === 'local' || !SHOP_ONLY.has(n.to)) && (n.to !== '/sync-conflicts' || s.mode === 'cloud' || !!s.sync)).map((n) => (
             <NavLink
               key={n.to}
               to={n.to}
@@ -64,6 +110,9 @@ export function App() {
             >
               <n.icon className="size-[18px]" />
               {n.label}
+              {n.to === '/sync-conflicts' && !!s.sync?.conflict && (
+                <span className="ms-auto grid min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] text-white">{s.sync.conflict}</span>
+              )}
             </NavLink>
           ))}
         </nav>
@@ -76,6 +125,7 @@ export function App() {
             </span>
           </div>
           {s.mode === 'local' && <div className="mt-1">آخر نسخة احتياطية: {s.lastBackup ? new Date(s.lastBackup).toLocaleString('ar-EG') : '—'}</div>}
+          {s.sync && <SyncLine initial={s.sync} />}
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
@@ -97,6 +147,7 @@ export function App() {
             <Route path="/backup" element={<Backup />} />
             <Route path="/settings" element={<Settings status={s} onReload={status.reload} />} />
             <Route path="/cloud-db" element={<CloudDb status={s} onReload={status.reload} />} />
+            <Route path="/sync-conflicts" element={<SyncConflicts status={s} />} />
           </Routes>
         </div>
       </main>

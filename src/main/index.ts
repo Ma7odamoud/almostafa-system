@@ -11,9 +11,11 @@ import { createServices, type Services } from './services'
 import { CloudBackupService } from './cloud/service'
 import { invoiceHtml, printHtml } from './printing'
 import { resetAllData } from './reset'
-import { OPS, recordOp, type OpKind } from './sync/ops'
-import { isRecording } from './sync/queue'
+import { OPS, isOpKind, recordOp, type OpKind } from './sync/ops'
+import { isRecording, shopIsSyncing } from './sync/queue'
 import { SyncEngine } from './sync/engine'
+import { dropRefused, markReviewed, openInCloud, refusedInShop, retryRefused, type ConflictItem } from './sync/conflicts'
+import { WORKER_FLAG, installWorker, removeWorker, runSyncWorker, workerInfo } from './worker'
 
 let services: Services | null = null
 let connectError: string | null = null
@@ -22,10 +24,16 @@ let win: BrowserWindow | null = null
 let dirty = false
 let lastAutoBackup = 0
 let quitting = false
+const IS_WORKER = process.argv.includes(WORKER_FLAG)
 /** Shop computer with sync switched on: every change also goes to the operation queue. */
 let syncRecording = false
 /** A step that must not mix with new changes (starting the sync, a full upload) is running. */
 let syncBusy: string | null = null
+/**
+ * Home computer: it may record changes once the shop computer syncs (its changes then reach the shop).
+ * Before that the cloud is replaced by every upload from the shop, so the home computer only reads.
+ */
+let homeCanWrite = false
 
 function safeCloudConfig(): ReturnType<typeof cloudDbConfig> {
   try {
@@ -70,6 +78,7 @@ async function connect(): Promise<void> {
     connectError = null
     // demo databases never record; the home computer writes to the cloud directly
     syncRecording = config.mode === 'local' && !process.env.ALMOSTAFA_DB && (await isRecording(services.db))
+    homeCanWrite = config.mode === 'cloud' && (await shopIsSyncing(services.db))
     log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
     if (config.mode === 'local') void startupBackup()
   } catch (e) {
@@ -163,7 +172,7 @@ async function status(): Promise<AppStatus> {
     connected: !!services,
     error: connectError,
     mode: config.mode,
-    viewOnly: config.mode === 'cloud',
+    viewOnly: config.mode === 'cloud' && !homeCanWrite,
     server: config.mode === 'cloud' ? (config.cloud?.server ?? '') : config.server,
     database: config.mode === 'cloud' ? (config.cloud?.database ?? '') : config.database,
     schemaVersion: services ? SCHEMA_VERSION : null,
@@ -171,7 +180,18 @@ async function status(): Promise<AppStatus> {
     backupDir: config.backupDir,
     mirrorDir: config.mirrorDir,
     shopName: services?.settings.get('shop_name') ?? 'المصطفى',
-    weekStart: services?.settings.weekStart() ?? 6
+    weekStart: services?.settings.weekStart() ?? 6,
+    sync: await syncLine()
+  }
+}
+
+async function syncLine(): Promise<AppStatus['sync']> {
+  if (!services || !syncRecording || config.mode !== 'local') return null
+  try {
+    const st = await sync.status()
+    return { pending: st.pending, conflict: st.conflict, online: st.lastAttemptAt ? !st.lastError : null, lastError: st.lastError }
+  } catch {
+    return null
   }
 }
 
@@ -225,6 +245,7 @@ function op(kind: OpKind): Handler {
   return (a: unknown) => {
     const s = need()
     if (syncBusy) throw new Error(`استنى لحظة وجرب تاني: ${syncBusy}`)
+    if (syncRecording && PERMANENT_DELETES.has(kind)) return deleteOnline(s, kind, a)
     if (syncRecording)
       return recordOp(s, kind, a, 'SHOP', app.getVersion()).then((r) => {
         sync.kick() // send it right away when there is internet
@@ -232,6 +253,21 @@ function op(kind: OpKind): Handler {
       })
     return (OPS[kind] as (s: Services, a: unknown) => Promise<unknown>)(s, a)
   }
+}
+
+/**
+ * A permanent delete is not a movement that can be added up later: on the shop computer it is only
+ * allowed while the cloud is reachable and everything before it was sent, and it is sent right away.
+ */
+const PERMANENT_DELETES = new Set<OpKind>(['fabrics.remove', 'types.remove'])
+async function deleteOnline(s: Services, kind: OpKind, a: unknown): Promise<unknown> {
+  const before = await sync.sendNow().catch((e: Error) => ({ stoppedReason: e.message }) as { stoppedReason: string | null })
+  const st = await sync.status()
+  if (before.stoppedReason || st.pending > 0)
+    throw new Error('المسح النهائي محتاج النت شغال وكل العمليات اللي قبله وصلت السحابة. جرب تاني لما النت يرجع، أو أرشف الصنف بدل المسح.')
+  const r = await recordOp(s, kind, a, 'SHOP', app.getVersion())
+  await sync.sendNow().catch(() => undefined)
+  return r
 }
 
 /** Every IPC method. Names not listed in READ_ONLY mark data as changed (for automatic backups). */
@@ -269,7 +305,7 @@ const handlers: Record<string, Handler> = {
     exclusive('جاري رفع نسخة كاملة للسحابة', async () => {
       const r = await withCloud((c) => c.uploadFrom(localDb(), config.database, String(a?.confirm ?? '')))
       // the cloud now holds everything, including what was waiting in the queue
-      if (syncRecording && r.equal) await sync.resetQueue()
+      if (syncRecording && r.equal) await sync.afterUpload()
       return r
     }),
   // sync (shop computer)
@@ -282,6 +318,48 @@ const handlers: Record<string, Handler> = {
       syncRecording = st.recording
       return st
     }),
+  'sync.worker': () => workerInfo(config.mode === 'local' ? (services?.db ?? null) : null),
+  'sync.workerInstall': async () => {
+    localDb()
+    if (process.env.ALMOSTAFA_DB) throw new Error('نسخة التجربة ما تتزامنش مع السحابة')
+    installWorker()
+    return workerInfo(services?.db ?? null)
+  },
+  'sync.workerRemove': async () => {
+    removeWorker()
+    return workerInfo(services?.db ?? null)
+  },
+  // sync conflicts
+  'conflicts.list': async (): Promise<{ items: ConflictItem[]; cloudError: string | null }> => {
+    const s = need()
+    if (config.mode === 'cloud') return { items: await openInCloud(s.db, true), cloudError: null }
+    const items = await refusedInShop(s)
+    if (!syncRecording) return { items, cloudError: null }
+    try {
+      items.push(...(await openInCloud((await sync.openCloud()).db, false)))
+      return { items, cloudError: null }
+    } catch (e) {
+      return { items, cloudError: (e as Error).message }
+    }
+  },
+  'conflicts.retry': async (a: { seq: number }) => {
+    localDb()
+    await retryRefused(need(), await sync.openCloud(), Number(a.seq))
+    await sync.sendNow().catch(() => undefined)
+    return true
+  },
+  'conflicts.drop': (a: { seq: number }) =>
+    exclusive('جاري إلغاء العملية', async () => {
+      localDb()
+      const r = await dropRefused(need(), await sync.openCloud(), Number(a.seq))
+      await sync.sendNow().catch(() => undefined)
+      return r
+    }),
+  'conflicts.review': async (a: { id: number }) => {
+    const db = config.mode === 'cloud' ? need().db : (await sync.openCloud()).db
+    await markReviewed(db, Number(a.id), config.mode === 'cloud' ? 'HOME' : 'SHOP')
+    return true
+  },
   'sync.send': async () => {
     localDb()
     await sync.sendNow()
@@ -423,6 +501,8 @@ const handlers: Record<string, Handler> = {
   'backup.openFolder': async () => shell.openPath(config.backupDir),
   'health.check': (deep?: boolean) => need().health.check(!!deep && config.mode === 'local'),
   'system.reset': async (a: { keepCatalog: boolean; confirm: string }) => {
+    // with the sync on, wiping the shop would not wipe the cloud, and the next pull would bring it all back
+    if (syncRecording) throw new Error('مسح كل البيانات مقفول بعد ما المزامنة بدأت. لو محتاج تبدأ من جديد، كلمني الأول.')
     const res = await resetAllData(need(), config, { keepCatalog: !!a.keepCatalog, confirm: String(a.confirm ?? '') })
     await connect()
     if (!services) throw new Error(`تم المسح لكن تعذر الاتصال بقاعدة البيانات الجديدة: ${connectError}`)
@@ -451,17 +531,26 @@ const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|
  * so anything written here would be lost. Only reading, reports, exports and the connection screen work.
  * Backups, restore, reset and Google Drive belong to the shop computer.
  */
-const VIEW_ONLY_MESSAGE = 'جهاز البيت للعرض بس في المرحلة دي: السحابة نسخة من المحل وبتتبدل مع كل رفع، فأي تعديل هنا هيضيع. سجل من جهاز المحل.'
-function allowedInViewOnly(method: string): boolean {
-  if (/^(backup|cloud|system)\./.test(method) || method === 'app.reconnect') return false
-  return READ_ONLY.test(method)
+const VIEW_ONLY_MESSAGE = 'جهاز البيت للعرض بس لحد ما المزامنة تبدأ على جهاز المحل: السحابة لسه بتتبدل مع كل رفع من المحل، فأي تعديل هنا هيضيع. سجل من جهاز المحل.'
+const SHOP_ONLY_MESSAGE = 'دي من جهاز المحل بس.'
+function allowedInCloudMode(method: string): string | null {
+  // backups, restore, reset, Google Drive and the sync itself belong to the shop computer
+  if (/^(backup|cloud|system)\./.test(method) || method === 'app.reconnect' || (/^sync\./.test(method) && method !== 'sync.status'))
+    return SHOP_ONLY_MESSAGE
+  if (READ_ONLY.test(method)) return null
+  if (isOpKind(method) && homeCanWrite) return null
+  if (method === 'conflicts.review') return null // the home computer can mark an item as reviewed
+  if (/^conflicts\./.test(method)) return 'القرار ده من جهاز المحل، لأن العملية مستنية هناك.'
+  return VIEW_ONLY_MESSAGE
 }
 
 ipcMain.handle('api', async (_e, method: string, arg: unknown) => {
   const h = handlers[method]
   if (!h) return { ok: false, error: `Unknown method ${method}` }
-  if (config.mode === 'cloud' && !allowedInViewOnly(method))
-    return { ok: false, error: VIEW_ONLY_MESSAGE }
+  if (config.mode === 'cloud') {
+    const refused = allowedInCloudMode(method)
+    if (refused) return { ok: false, error: refused }
+  }
   try {
     const data = await h(arg)
     if (!READ_ONLY.test(method)) dirty = true
@@ -525,8 +614,11 @@ async function captureScreens(dir: string): Promise<void> {
   app.quit()
 }
 
-const single = app.requestSingleInstanceLock()
-if (!single) app.quit()
+const single = IS_WORKER || app.requestSingleInstanceLock()
+if (IS_WORKER) {
+  // background sync without a window (started at Windows sign-in); see worker.ts
+  void app.whenReady().then(runSyncWorker)
+} else if (!single) app.quit()
 else {
   app.on('second-instance', () => {
     if (win) {
@@ -540,14 +632,46 @@ else {
   })
 }
 
+/** Before closing: operations not yet in the cloud? Offer to wait a minute while they are sent. */
+async function sendBeforeQuit(): Promise<void> {
+  if (!services || !syncRecording || config.mode !== 'local') return
+  try {
+    let st = await sync.status()
+    if (st.pending === 0) return
+    const parent = win && !win.isDestroyed() ? win : null
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      buttons: ['استنى لحد ما تتبعت', 'اقفل دلوقتي'],
+      defaultId: 0,
+      cancelId: 1,
+      title: 'عمليات لسه ما وصلتش السحابة',
+      message: `فيه ${st.pending} عمليات لسه ما وصلتش السحابة.`,
+      detail: 'سيب الجهاز مفتوح دقيقة لحد ما تتبعت. لو قفلت دلوقتي مش هتضيع، وهتتبعت أول ما السيستم يفتح والنت شغال.'
+    }
+    const choice = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)
+    if (choice.response !== 0) return
+    const deadline = Date.now() + 60_000
+    while (Date.now() < deadline) {
+      await sync.sendNow().catch(() => undefined)
+      st = await sync.status()
+      if (st.pending === 0) return
+      await new Promise((r) => setTimeout(r, 3000))
+    }
+  } catch (e) {
+    log('send before quit failed', (e as Error).message)
+  }
+}
+
 app.on('before-quit', (e) => {
-  if (quitting || !services || !dirty || config.mode !== 'local') return
+  if (quitting || !services || config.mode !== 'local') return
+  if (!dirty && !syncRecording) return
   e.preventDefault()
   quitting = true
-  services.backup
-    .backup('AUTO')
+  sendBeforeQuit()
+    .then(() => (dirty ? services!.backup.backup('AUTO') : undefined))
     .catch((err) => log('exit backup failed', (err as Error).message))
     .finally(async () => {
+      await sync.close().catch(() => undefined)
       await services?.db.close().catch(() => undefined)
       app.quit()
     })

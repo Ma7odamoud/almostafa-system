@@ -6,12 +6,19 @@
 import { CloudDatabase } from '../cloud/clouddb'
 import { AppError, type DbConfig } from '../db/sqlserver'
 import { createServices, type Services } from '../services'
+import { cloudMark, pullChanges, setPullMark, type PullResult } from './pull'
 import { pushQueue, type PushResult } from './push'
 import { isRecording, queueCounts, setRecording, type QueueCounts } from './queue'
+
+export interface SyncResult extends PushResult {
+  /** What came back from the cloud (null when it was not asked this time). */
+  pulled: PullResult | null
+}
 
 export interface SyncStatus extends QueueCounts {
   recording: boolean
   lastSentAt: string | null
+  lastPulledAt: string | null
   lastAttemptAt: string | null
   lastError: string | null
   sending: boolean
@@ -19,7 +26,8 @@ export interface SyncStatus extends QueueCounts {
 
 export class SyncEngine {
   private cloud: Services | null = null
-  private sending: Promise<PushResult> | null = null
+  private sending: Promise<SyncResult> | null = null
+  private lastPulledAt: string | null = null
   private again = false
   private lastAttemptAt: string | null = null
   private lastError: string | null = null
@@ -41,13 +49,14 @@ export class SyncEngine {
       ...counts,
       recording: await isRecording(s.db),
       lastSentAt: last?.at ?? null,
+      lastPulledAt: this.lastPulledAt,
       lastAttemptAt: this.lastAttemptAt,
       lastError: this.lastError,
       sending: !!this.sending
     }
   }
 
-  private async openCloud(): Promise<Services> {
+  async openCloud(): Promise<Services> {
     if (this.cloud) return this.cloud
     const cfg = this.cloudCfg()
     if (!cfg) throw new AppError('اكتب بيانات الاتصال بالسحابة واحفظها الأول')
@@ -76,11 +85,14 @@ export class SyncEngine {
     try {
       const preview = await cloud.preview(s.db, localName)
       if (preview.blockedReason) throw new AppError(preview.blockedReason)
+      const mark = await cloudMark(cloud.db)
       const cmp = await cloud.compareWith(s.db)
       if (!cmp.equal) {
         const diff = cmp.tables.filter((t) => !t.equal).map((t) => t.table)
         throw new AppError(`السحابة مش نسخة مطابقة من المحل (${diff.join('، ')}). ارفع نسخة كاملة من المحل الأول، وبعدين ابدأ المزامنة.`)
       }
+      // everything in the cloud up to this mark is already in the shop
+      await setPullMark(s.db, mark)
     } finally {
       await cloud.close().catch(() => undefined)
     }
@@ -89,7 +101,18 @@ export class SyncEngine {
     return this.status()
   }
 
-  /** After a full upload the cloud already has everything the queue held: it starts empty again. */
+  /**
+   * After a full upload: the cloud already has everything the queue held, and everything in the cloud is
+   * in the shop. Both start again from here.
+   */
+  async afterUpload(): Promise<void> {
+    const s = this.shop()
+    if (!s) return
+    const cloud = await this.openCloud()
+    await setPullMark(s.db, await cloudMark(cloud.db))
+    await this.resetQueue()
+  }
+
   async resetQueue(): Promise<void> {
     const s = this.shop()
     if (!s) return
@@ -100,7 +123,7 @@ export class SyncEngine {
   }
 
   /** Send now (the "send now" button). Runs one pass; a call during a pass waits for it and runs once more. */
-  async sendNow(): Promise<PushResult> {
+  async sendNow(): Promise<SyncResult> {
     if (this.sending) {
       this.again = true
       return this.sending
@@ -122,7 +145,7 @@ export class SyncEngine {
     void this.sendNow().catch(() => undefined)
   }
 
-  private async pass(): Promise<PushResult> {
+  private async pass(): Promise<SyncResult> {
     const s = this.shop()
     if (!s) throw new AppError('قاعدة البيانات غير متصلة')
     if (!(await isRecording(s.db))) throw new AppError('المزامنة لسه ما بدأتش على الجهاز ده')
@@ -131,9 +154,15 @@ export class SyncEngine {
       const cloud = await this.openCloud()
       const r = await pushQueue(s, cloud, { appVersion: this.appVersion })
       this.lastError = r.stoppedReason
-      if (r.stoppedReason) await this.failed()
-      else this.failures = 0
-      return r
+      if (r.stoppedReason) {
+        await this.failed()
+        return { ...r, pulled: null }
+      }
+      // the shop's own changes went first; now what changed in the cloud comes back
+      const pulled = await pullChanges(s, cloud)
+      if (!pulled.waitingForQueue) this.lastPulledAt = new Date().toISOString()
+      this.failures = 0
+      return { ...r, pulled }
     } catch (e) {
       this.lastError = (e as Error).message
       await this.failed()
@@ -146,6 +175,11 @@ export class SyncEngine {
     this.failures++
     this.nextTryAt = Date.now() + Math.min(60_000, 2000 * 2 ** Math.min(this.failures - 1, 5))
     await this.dropCloud()
+  }
+
+  /** How long to wait before the next try (longer after each failure). */
+  retryInMs(): number {
+    return Math.max(0, this.nextTryAt - Date.now()) || 15_000
   }
 
   async close(): Promise<void> {

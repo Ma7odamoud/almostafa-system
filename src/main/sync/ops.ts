@@ -74,7 +74,7 @@ export interface QueuedOp {
   appVersion: string | null
 }
 
-export async function readQueue(s: Services, state: 'PENDING' | 'SENT' | 'CONFLICT' = 'PENDING', limit = 100): Promise<QueuedOp[]> {
+export async function readQueue(s: Services, state: 'PENDING' | 'SENT' | 'CONFLICT' | 'DROPPED' = 'PENDING', limit = 100): Promise<QueuedOp[]> {
   const rows = await s.db.query<{
     seq: number
     op_id: string
@@ -104,7 +104,7 @@ export async function readQueue(s: Services, state: 'PENDING' | 'SENT' | 'CONFLI
   }))
 }
 
-export type ReplayOutcome = { status: 'applied' } | { status: 'duplicate' }
+export type ReplayOutcome = { status: 'applied'; notices: string[] } | { status: 'duplicate' }
 
 /**
  * Cloud side: apply one shop operation with the shop's ids. An operation already applied is not applied
@@ -114,12 +114,14 @@ export async function replayOp(s: Services, op: QueuedOp): Promise<ReplayOutcome
   if (!isOpKind(op.kind)) throw new Error(`نوع عملية غير معروف: ${op.kind}`)
   const kind = op.kind
   try {
+    const notices: string[] = []
     await replay(
       { opId: op.opId, kind, payload: op.payload, businessDate: op.businessDate, recordedAt: op.recordedAt, device: op.device, appVersion: op.appVersion ?? undefined },
       op.allocations,
-      () => runOp(s, kind, op.payload)
+      () => runOp(s, kind, op.payload),
+      notices
     )
-    return { status: 'applied' }
+    return { status: 'applied', notices }
   } catch (e) {
     if (e instanceof AlreadyAppliedError) return { status: 'duplicate' }
     // two senders racing on the same operation: the second insert of the op id fails → it was applied once

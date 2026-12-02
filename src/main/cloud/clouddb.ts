@@ -57,16 +57,16 @@ export interface CompareResult {
   tables: { table: string; local: TableStat; cloud: TableStat; equal: boolean }[]
 }
 
-interface ColumnInfo {
+export interface ColumnInfo {
   name: string
   type: string
   identity: boolean
   computed: boolean
 }
 
-const q = (name: string) => `[${name.replace(/]/g, ']]')}]`
+export const q = (name: string) => `[${name.replace(/]/g, ']]')}]`
 
-async function columns(db: Queryable, table: string): Promise<ColumnInfo[]> {
+export async function columns(db: Queryable, table: string): Promise<ColumnInfo[]> {
   const rows = await db.query<{ name: string; type: string; is_identity: boolean; is_computed: boolean }>(
     `SELECT c.name, t.name AS type, c.is_identity, c.is_computed
        FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
@@ -77,10 +77,10 @@ async function columns(db: Queryable, table: string): Promise<ColumnInfo[]> {
 }
 
 /** Columns that hold data (not computed, not the per-database row version). */
-const dataColumns = (cols: ColumnInfo[]) => cols.filter((c) => !c.computed && c.type !== 'timestamp')
+export const dataColumns = (cols: ColumnInfo[]) => cols.filter((c) => !c.computed && c.type !== 'timestamp')
 
 /** SELECT expression that turns every value into something the parameter binder can send back unchanged. */
-function portable(c: ColumnInfo): string {
+export function portable(c: ColumnInfo): string {
   if (c.type === 'date') return `CONVERT(VARCHAR(10), ${q(c.name)}, 23) AS ${q(c.name)}`
   if (/^datetime/.test(c.type)) return `CONVERT(VARCHAR(33), ${q(c.name)}, 126) AS ${q(c.name)}`
   if (c.type === 'uniqueidentifier') return `CONVERT(VARCHAR(36), ${q(c.name)}) AS ${q(c.name)}`
