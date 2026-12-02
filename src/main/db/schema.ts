@@ -447,6 +447,17 @@ MIGRATIONS.push({
   ]
 })
 
+MIGRATIONS.push({
+  version: 5,
+  name: 'operation queue: ids created by each operation, recording computer and app version',
+  batches: [
+    // The ids and global uids each shop operation created, so the cloud can create the very same rows.
+    `ALTER TABLE dbo.sync_op_queue ADD allocations NVARCHAR(MAX) NULL, device VARCHAR(40) NULL, app_version VARCHAR(20) NULL`,
+    // A conflict points to its operation; a resolved one keeps its history.
+    `CREATE INDEX IX_sync_conflicts_op ON dbo.sync_conflicts(op_id)`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {

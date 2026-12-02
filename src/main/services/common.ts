@@ -1,4 +1,5 @@
 import type { Queryable } from '../db/sqlserver'
+import { insertRow } from '../sync/context'
 
 /** Returns a customer id for optional customer info: reuse by id, then by phone, then by exact name; else create. */
 export async function ensureCustomer(
@@ -17,11 +18,7 @@ export async function ensureCustomer(
     const byName = await q.one<{ id: number }>('SELECT TOP 1 id FROM dbo.customers WHERE name = @n AND phone IS NULL ORDER BY id', { n: name })
     if (byName) return byName.id
   }
-  const r = await q.one<{ id: number }>('INSERT INTO dbo.customers(name, phone) OUTPUT inserted.id VALUES (@n, @p)', {
-    n: name || phone || 'عميل',
-    p: phone ?? null
-  })
-  return r!.id
+  return insertRow(q, 'customers', { name: name || phone || 'عميل', phone: phone ?? null })
 }
 
 export function pageClause(page: number, pageSize: number): { off: number; ps: number } {

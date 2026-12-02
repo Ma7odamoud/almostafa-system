@@ -3,6 +3,7 @@ import type { Expense, Lookup, Paged } from '@shared/types'
 import { AppError, type Database } from '../db/sqlserver'
 import { audit } from '../accounting/stock'
 import { pageClause } from './common'
+import { insertRow } from '../sync/context'
 
 const SELECT = `
   SELECT e.id, e.expense_no, e.category_id, c.name AS category_name, e.name, e.amount,
@@ -19,12 +20,9 @@ export class ExpenseService {
     const id = await this.db.tx(async (q) => {
       const cat = await q.one<{ id: number }>('SELECT id FROM dbo.expense_categories WHERE id=@id', { id: d.categoryId })
       if (!cat) throw new AppError('بند المصروف غير موجود')
-      const r = await q.one<{ id: number }>(
-        'INSERT INTO dbo.expenses(category_id, name, amount, business_date, notes) OUTPUT inserted.id VALUES (@c, @n, @a, @d, @notes)',
-        { c: d.categoryId, n: d.name, a: d.amount, d: d.date, notes: d.notes }
-      )
-      await audit(q, 'CREATE', 'expense', r!.id, d)
-      return r!.id
+      const id = await insertRow(q, 'expenses', { category_id: d.categoryId, name: d.name, amount: d.amount, business_date: d.date, notes: d.notes })
+      await audit(q, 'CREATE', 'expense', id, d)
+      return id
     })
     return this.get(id)
   }
@@ -41,14 +39,18 @@ export class ExpenseService {
       if (e.reversal_of_id) throw new AppError('هذا قيد إلغاء ولا يمكن إلغاؤه')
       if (e.reversed_by_id) throw new AppError('تم إلغاء هذا المصروف من قبل')
       if (d.date < e.business_date) throw new AppError('تاريخ الإلغاء قبل تاريخ المصروف')
-      const r = await q.one<{ id: number }>(
-        `INSERT INTO dbo.expenses(category_id, name, amount, business_date, reversal_of_id, reversal_reason, notes)
-         OUTPUT inserted.id VALUES (@c, @n, @a, @d, @rev, @reason, @notes)`,
-        { c: e.category_id, n: e.name, a: -e.amount, d: d.date, rev: e.id, reason: d.reason, notes: `إلغاء المصروف ${e.expense_no}` }
-      )
-      await q.exec('UPDATE dbo.expenses SET reversed_by_id=@r WHERE id=@id', { r: r!.id, id: e.id })
+      const rid = await insertRow(q, 'expenses', {
+        category_id: e.category_id,
+        name: e.name,
+        amount: -e.amount,
+        business_date: d.date,
+        reversal_of_id: e.id,
+        reversal_reason: d.reason,
+        notes: `إلغاء المصروف ${e.expense_no}`
+      })
+      await q.exec('UPDATE dbo.expenses SET reversed_by_id=@r WHERE id=@id', { r: rid, id: e.id })
       await audit(q, 'REVERSE', 'expense', e.id, d)
-      return r!.id
+      return rid
     })
     return this.get(rid)
   }
@@ -108,15 +110,17 @@ export class ExpenseService {
     if (/شراء\s*قماش|مشتريات\s*قماش/.test(d.name)) {
       throw new AppError('مشتريات القماش لا تُسجل كمصروف — سجلها من شاشة المخزن (فاتورة شراء) حتى لا تُحتسب التكلفة مرتين')
     }
-    if (d.id) {
-      await this.db.exec('UPDATE dbo.expense_categories SET name=@n WHERE id=@id', { n: d.name, id: d.id })
-      return { id: d.id, name: d.name }
-    }
-    const r = await this.db.one<{ id: number }>('INSERT INTO dbo.expense_categories(name) OUTPUT inserted.id VALUES (@n)', { n: d.name })
-    return { id: r!.id, name: d.name }
+    return this.db.tx(async (q) => {
+      if (d.id) {
+        await q.exec('UPDATE dbo.expense_categories SET name=@n WHERE id=@id', { n: d.name, id: d.id })
+        return { id: d.id, name: d.name }
+      }
+      const id = await insertRow(q, 'expense_categories', { name: d.name })
+      return { id, name: d.name }
+    })
   }
 
   async archiveCategory(id: number, archived: boolean): Promise<void> {
-    await this.db.exec('UPDATE dbo.expense_categories SET is_archived=@a WHERE id=@id', { a: archived, id })
+    await this.db.tx((q) => q.exec('UPDATE dbo.expense_categories SET is_archived=@a WHERE id=@id', { a: archived, id }))
   }
 }

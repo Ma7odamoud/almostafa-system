@@ -31,6 +31,22 @@ export interface Queryable {
   exec(text: string, params?: Params): Promise<number>
 }
 
+/**
+ * Hooks into a transaction (used by the sync to save an operation together with its effects).
+ * `begin` runs right after BEGIN TRANSACTION, `beforeCommit` right before COMMIT, both on the same transaction.
+ */
+export interface TxObserver {
+  begin(q: Queryable): Promise<void>
+  beforeCommit(q: Queryable): Promise<void>
+}
+
+let observerSource: () => TxObserver | undefined = () => undefined
+
+/** Set once by the sync module: returns the observer of the operation currently running, if any. */
+export function setTxObserverSource(fn: () => TxObserver | undefined): void {
+  observerSource = fn
+}
+
 /** Error raised for business-rule violations; message is shown to the user as-is (Arabic). */
 export class AppError extends Error {
   constructor(message: string) {
@@ -257,13 +273,17 @@ export class Database extends Runner {
 
   /** Execute `fn` atomically. Any thrown error rolls back every statement made through `q`. */
   tx<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
+    const observer = observerSource()
     const run = async (): Promise<T> => {
       const t = new sql.Transaction(this.pool)
       await t.begin(sql.ISOLATION_LEVEL.READ_COMMITTED)
       let done = false
       t.on('rollback', () => (done = true))
       try {
-        const result = await fn(new Runner(() => t))
+        const q = new Runner(() => t)
+        if (observer) await observer.begin(q)
+        const result = await fn(q)
+        if (observer) await observer.beforeCommit(q)
         await t.commit()
         done = true
         return result
