@@ -26,6 +26,7 @@ export const KIND_LABELS: Record<string, string> = {
   'fabrics.update': 'تعديل قماش',
   'fabrics.remove': 'مسح قماش',
   'fabrics.archive': 'أرشفة قماش',
+  'fabrics.website': 'إظهار قماش على الموقع',
   'fabrics.adjust': 'جرد قماش',
   'types.save': 'نوع قماش',
   'types.remove': 'مسح نوع قماش',

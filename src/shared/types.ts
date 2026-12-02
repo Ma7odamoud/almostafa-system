@@ -27,6 +27,8 @@ export interface Fabric {
   low_stock_qty: number | null
   is_low: boolean
   is_archived: boolean
+  /** listed on the website (it reads price and available meters live from the cloud) */
+  show_on_website: boolean
   notes: string | null
   has_history: boolean
   /** only an opening balance so far: quantity edits correct the opening, and the fabric may be deleted */

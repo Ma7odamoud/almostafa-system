@@ -15,6 +15,7 @@ export const OPS = {
   'fabrics.update': (s, a) => s.inventory.update(a),
   'fabrics.remove': (s, id: number) => s.inventory.remove(id),
   'fabrics.archive': (s, a: { id: number; archived: boolean }) => s.inventory.setArchived(a.id, a.archived),
+  'fabrics.website': (s, a: { id: number; show: boolean }) => s.inventory.setOnWebsite(Number(a.id), !!a.show),
   'fabrics.adjust': (s, a) => s.inventory.adjust(a),
   'types.save': (s, a: { id?: number | null; name: string }) => s.inventory.saveType(a),
   'types.remove': (s, id: number) => s.inventory.deleteType(id),

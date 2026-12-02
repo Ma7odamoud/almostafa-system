@@ -392,6 +392,7 @@ const handlers: Record<string, Handler> = {
   'fabrics.update': op('fabrics.update'),
   'fabrics.remove': op('fabrics.remove'),
   'fabrics.archive': op('fabrics.archive'),
+  'fabrics.website': op('fabrics.website'),
   'fabrics.adjust': op('fabrics.adjust'),
   'fabrics.movements': (a: { fabricId: number | null; filter: unknown }) => need().inventory.movements(a.fabricId, (a.filter ?? {}) as never),
   'types.list': () => need().inventory.types(),

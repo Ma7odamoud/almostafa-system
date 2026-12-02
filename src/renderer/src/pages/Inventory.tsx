@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Archive, ArchiveRestore, ClipboardCheck, Pencil, Plus, Search, ShoppingCart, Trash2, Undo2 } from 'lucide-react'
+import { Archive, ArchiveRestore, ClipboardCheck, Globe, Pencil, Plus, Search, ShoppingCart, Trash2, Undo2 } from 'lucide-react'
 import type { Fabric, Lookup, Paged, Purchase, StockMovement } from '@shared/types'
 import { formatEGP, formatMeters, lineAmount, parseEGP, parseMeters, toInputEGP, toInputMeters } from '@shared/money'
 import { today } from '@shared/dates'
@@ -146,7 +146,12 @@ function FabricsTab() {
                   <td>
                     <Money v={f.stock_value} />
                   </td>
-                  <td>{f.is_archived ? <Badge>مؤرشف</Badge> : f.is_low ? <Badge tone="amber">منخفض</Badge> : null}</td>
+                  <td>
+                    <span className="flex flex-wrap gap-1">
+                      {f.is_archived ? <Badge>مؤرشف</Badge> : f.is_low ? <Badge tone="amber">منخفض</Badge> : null}
+                      {f.show_on_website && !f.is_archived && <Badge tone="blue">على الموقع</Badge>}
+                    </span>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -367,6 +372,28 @@ function FabricDetail({ id, onClose }: { id: number; onClose: () => void }) {
         <Button size="sm" icon={<ClipboardCheck className="size-4" />} onClick={() => setCount(true)} disabled={f.is_archived}>
           تسوية جرد
         </Button>
+        {!f.is_archived && (
+          <Button
+            size="sm"
+            variant={f.show_on_website ? 'secondary' : 'primary'}
+            icon={<Globe className="size-4" />}
+            onClick={async () => {
+              const show = !f.show_on_website
+              if (
+                await confirm({
+                  title: show ? 'إظهار القماش على الموقع' : 'إخفاء القماش من الموقع',
+                  body: show
+                    ? 'القماش هيظهر على الموقع بسعر البيع والمتاح من هنا. لو أقل من ١٠ متر هيظهر الباقي، ولو خلص هيظهر "نفد". الصور والوصف بتتعدل من لوحة الموقع.'
+                    : 'القماش هيختفي من الموقع، والعملاء مش هيقدروا يطلبوه.',
+                  confirmText: show ? 'إظهار' : 'إخفاء'
+                })
+              )
+                run(async () => (await api('fabrics.website', { id, show }), notifyChanged()), show ? 'القماش هيظهر على الموقع' : 'القماش اتخفى من الموقع')
+            }}
+          >
+            {f.show_on_website ? 'إخفاء من الموقع' : 'يظهر على الموقع'}
+          </Button>
+        )}
         {f.is_archived ? (
           <Button size="sm" icon={<ArchiveRestore className="size-4" />} onClick={() => run(async () => (await api('fabrics.archive', { id, archived: false }), notifyChanged()), 'تم إلغاء الأرشفة')}>
             إلغاء الأرشفة

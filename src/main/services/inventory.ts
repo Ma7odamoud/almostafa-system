@@ -19,7 +19,7 @@ export const FABRIC_SELECT = `
          CASE WHEN f.stock_qty > 0 THEN (f.stock_value * 100 + f.stock_qty / 2) / f.stock_qty ELSE f.last_purchase_cost END AS avg_cost,
          f.low_stock_qty,
          CAST(CASE WHEN f.low_stock_qty IS NOT NULL AND f.stock_qty - f.reserved_qty <= f.low_stock_qty THEN 1 ELSE 0 END AS BIT) AS is_low,
-         f.is_archived, f.notes,
+         f.is_archived, f.show_on_website, f.notes,
          CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.stock_movements m WHERE m.fabric_id = f.id)
                      OR EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = f.id) THEN 1 ELSE 0 END AS BIT) AS has_history,
          CAST(CASE WHEN ${OPENING_ONLY('f.id')} THEN 1 ELSE 0 END AS BIT) AS can_delete,
@@ -196,6 +196,16 @@ export class InventoryService {
       if (archived && f.reserved_qty > 0) throw new AppError('لا يمكن أرشفة صنف عليه كمية محجوزة لطلبات تفصيل مفتوحة')
       await q.exec(`UPDATE dbo.fabrics SET is_archived=@a, updated_at=${sqlNow()} WHERE id=@id`, { a: archived, id })
       await audit(q, archived ? 'ARCHIVE' : 'UNARCHIVE', 'fabric', id)
+    })
+    return this.get(id)
+  }
+
+  /** Shows the fabric on the website or hides it (the website reads it live from the cloud). */
+  async setOnWebsite(id: number, show: boolean): Promise<Fabric> {
+    await this.db.tx(async (q) => {
+      await lockFabric(q, id)
+      await q.exec(`UPDATE dbo.fabrics SET show_on_website=@w, updated_at=${sqlNow()} WHERE id=@id`, { w: show, id })
+      await audit(q, show ? 'WEBSITE_SHOW' : 'WEBSITE_HIDE', 'fabric', id)
     })
     return this.get(id)
   }

@@ -521,6 +521,23 @@ MIGRATIONS.push({
   ]
 })
 
+MIGRATIONS.push({
+  version: 10,
+  name: 'fabrics shown on the website, and what the website may read',
+  batches: [
+    `ALTER TABLE dbo.fabrics ADD show_on_website BIT NOT NULL CONSTRAINT DF_fabrics_web DEFAULT 0`,
+    // The website reads fabrics only through this view: no costs, no stock value, no supplier. Available
+    // meters never go below zero here (a shop sale can take the ledger below zero, plan §3.4).
+    `CREATE VIEW dbo.v_website_fabrics AS
+       SELECT f.id, f.sku, f.name, f.type_id, t.name AS type_name,
+              f.default_sell_price AS sell_price,
+              CAST(CASE WHEN f.stock_qty - f.reserved_qty > 0 THEN f.stock_qty - f.reserved_qty ELSE 0 END AS BIGINT) AS available_cm,
+              f.show_on_website, f.is_archived, f.updated_at
+         FROM dbo.fabrics f
+         LEFT JOIN dbo.fabric_types t ON t.id = f.type_id`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {
