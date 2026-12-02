@@ -150,7 +150,7 @@ describe('the cloud runs the same operations', () => {
 
   it('applies each operation once, in order', async () => {
     queue = await readQueue(shop, 'PENDING', 500)
-    for (const o of queue) expect(await replayOp(cloudSvc, o), o.kind).toEqual({ status: 'applied' })
+    for (const o of queue) expect(await replayOp(cloudSvc, o), o.kind).toEqual({ status: 'applied', notices: [] })
   })
 
   it('ends with exactly the same rows as the shop: ids, global ids, numbers, costs and times', async () => {
@@ -182,17 +182,20 @@ describe('the cloud runs the same operations', () => {
     const broken: QueuedOp = { ...last, allocations: last.allocations.slice(0, 1) }
     await expect(replayOp(cloudSvc, broken)).rejects.toThrow('مختلفة عن المحل')
     // nothing of it was saved, so the real one still applies cleanly
-    expect(await replayOp(cloudSvc, last)).toEqual({ status: 'applied' })
+    expect(await replayOp(cloudSvc, last)).toMatchObject({ status: 'applied' })
   })
 
   it('records a business-rule failure as an error without saving anything', async () => {
-    // the cloud sold the fabric meanwhile (e.g. from the home computer): the shop's sale no longer fits
-    const f = (await shop.inventory.list({})).find((x) => x.sku === 'OLD-1')!
-    await op('sales.create', { date: D, lines: [{ fabricId: f.id, qty: m(30), unitPrice: egp(140) }] })
+    // the same expense was cancelled at home meanwhile: the shop's cancellation can no longer apply
+    const cat = (await shop.expenses.categories(false))[0]
+    const e = (await op('expenses.create', { categoryId: cat.id, name: 'إيجار', amount: egp(1000), date: D })) as { id: number }
+    const [created] = (await readQueue(shop, 'PENDING', 500)).slice(-1)
+    expect(await replayOp(cloudSvc, created)).toMatchObject({ status: 'applied' })
+    await op('expenses.reverse', { id: e.id, date: D, reason: 'غلط' })
     const [last] = (await readQueue(shop, 'PENDING', 500)).slice(-1)
-    await cloudSvc.sales.create({ date: D, lines: [{ fabricId: f.id, qty: m(10), unitPrice: egp(140) }] })
+    await cloudSvc.expenses.reverse({ id: e.id, date: D, reason: 'من البيت' })
     const before = await cloudSvc.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM dbo.sync_applied_ops')
-    await expect(replayOp(cloudSvc, last)).rejects.toThrow('الكمية غير كافية')
+    await expect(replayOp(cloudSvc, last)).rejects.toThrow('تم إلغاء هذا المصروف من قبل')
     expect(await cloudSvc.db.one('SELECT COUNT(*) AS n FROM dbo.sync_applied_ops')).toEqual(before)
   })
 })

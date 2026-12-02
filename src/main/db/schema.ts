@@ -481,6 +481,36 @@ MIGRATIONS.push({
   ].flatMap(([table, col, letter]) => [`ALTER TABLE dbo.${table} DROP COLUMN ${col}`, `ALTER TABLE dbo.${table} ADD ${docNo(col, letter)}`])
 })
 
+MIGRATIONS.push({
+  version: 7,
+  name: 'deleted rows list, so the shop learns about rows deleted in the cloud',
+  batches: [
+    `CREATE TABLE dbo.sync_deletes (
+       seq BIGINT IDENTITY(1,1) CONSTRAINT PK_sync_deletes PRIMARY KEY,
+       tbl VARCHAR(60) NOT NULL,
+       row_id BIGINT NOT NULL,
+       deleted_at DATETIME2(0) NOT NULL CONSTRAINT DF_sync_deletes_at DEFAULT SYSDATETIME(),
+       row_ver ROWVERSION)`,
+    `CREATE INDEX IX_sync_deletes_rv ON dbo.sync_deletes(row_ver)`,
+    // a delete that really happens (not one refused by a protection trigger) leaves its id here
+    ...REPLICATED_TABLES.filter((t) => t !== 'settings').map(
+      (t) => `CREATE TRIGGER dbo.trg_${t}_tombstone ON dbo.${t} AFTER DELETE AS
+              BEGIN SET NOCOUNT ON; INSERT INTO dbo.sync_deletes(tbl, row_id) SELECT '${t}', id FROM deleted; END`
+    )
+  ]
+})
+
+MIGRATIONS.push({
+  version: 8,
+  name: 'a shop sale that reaches the cloud after the fabric was sold elsewhere is recorded, even below zero',
+  batches: [
+    // The program itself still refuses to sell more than the balance. Only a shop sale arriving through the
+    // sync may take a fabric below zero, and then it is listed for the owner to review (stocktake/reversal).
+    `ALTER TABLE dbo.fabrics DROP CONSTRAINT CK_fabrics_stock`,
+    `ALTER TABLE dbo.fabrics ADD CONSTRAINT CK_fabrics_stock CHECK (reserved_qty >= 0)`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {

@@ -55,6 +55,8 @@ export class ReplayMismatchError extends AppError {
 
 export class OpContext implements TxObserver {
   readonly allocations: Allocation[] = []
+  /** Things the owner must look at although the operation was applied (e.g. a balance went negative). */
+  readonly notices: string[] = []
   private cursor = 0
   private txCount = 0
 
@@ -119,6 +121,19 @@ export const opStore = new AsyncLocalStorage<OpContext>()
 
 setTxObserverSource(() => opStore.getStore())
 
+/**
+ * A shop sale is a fact (the fabric left the shop). When it reaches the cloud after the same fabric was
+ * sold elsewhere, it is recorded anyway and the balance may go below zero; the owner then reviews it.
+ */
+export function shortageAllowed(): boolean {
+  const c = opStore.getStore()
+  return c?.mode === 'replay' && c.info.kind === 'sales.create'
+}
+
+export function addNotice(text: string): void {
+  opStore.getStore()?.notices.push(text)
+}
+
 /** Today, or the operation's own business day while an operation runs (so a replay next morning keeps the date). */
 export function businessToday(): string {
   return opStore.getStore()?.info.businessDate ?? today()
@@ -166,8 +181,13 @@ export function record<T>(info: Omit<OpInfo, 'opId' | 'recordedAt'> & { opId?: s
 }
 
 /** Run `fn` as the cloud's replay of a shop operation, giving each insert the shop's id and uid. */
-export function replay<T>(info: OpInfo, allocations: Allocation[], fn: () => Promise<T>): Promise<T> {
-  return opStore.run(new OpContext('replay', info, allocations), fn)
+export function replay<T>(info: OpInfo, allocations: Allocation[], fn: () => Promise<T>, notices?: string[]): Promise<T> {
+  const ctx = new OpContext('replay', info, allocations)
+  return opStore.run(ctx, async () => {
+    const r = await fn()
+    notices?.push(...ctx.notices)
+    return r
+  })
 }
 
 const SAFE_NAME = /^[a-z_]+$/

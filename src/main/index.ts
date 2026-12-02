@@ -11,8 +11,8 @@ import { createServices, type Services } from './services'
 import { CloudBackupService } from './cloud/service'
 import { invoiceHtml, printHtml } from './printing'
 import { resetAllData } from './reset'
-import { OPS, recordOp, type OpKind } from './sync/ops'
-import { isRecording } from './sync/queue'
+import { OPS, isOpKind, recordOp, type OpKind } from './sync/ops'
+import { isRecording, shopIsSyncing } from './sync/queue'
 import { SyncEngine } from './sync/engine'
 
 let services: Services | null = null
@@ -26,6 +26,11 @@ let quitting = false
 let syncRecording = false
 /** A step that must not mix with new changes (starting the sync, a full upload) is running. */
 let syncBusy: string | null = null
+/**
+ * Home computer: it may record changes once the shop computer syncs (its changes then reach the shop).
+ * Before that the cloud is replaced by every upload from the shop, so the home computer only reads.
+ */
+let homeCanWrite = false
 
 function safeCloudConfig(): ReturnType<typeof cloudDbConfig> {
   try {
@@ -70,6 +75,7 @@ async function connect(): Promise<void> {
     connectError = null
     // demo databases never record; the home computer writes to the cloud directly
     syncRecording = config.mode === 'local' && !process.env.ALMOSTAFA_DB && (await isRecording(services.db))
+    homeCanWrite = config.mode === 'cloud' && (await shopIsSyncing(services.db))
     log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
     if (config.mode === 'local') void startupBackup()
   } catch (e) {
@@ -163,7 +169,7 @@ async function status(): Promise<AppStatus> {
     connected: !!services,
     error: connectError,
     mode: config.mode,
-    viewOnly: config.mode === 'cloud',
+    viewOnly: config.mode === 'cloud' && !homeCanWrite,
     server: config.mode === 'cloud' ? (config.cloud?.server ?? '') : config.server,
     database: config.mode === 'cloud' ? (config.cloud?.database ?? '') : config.database,
     schemaVersion: services ? SCHEMA_VERSION : null,
@@ -269,7 +275,7 @@ const handlers: Record<string, Handler> = {
     exclusive('جاري رفع نسخة كاملة للسحابة', async () => {
       const r = await withCloud((c) => c.uploadFrom(localDb(), config.database, String(a?.confirm ?? '')))
       // the cloud now holds everything, including what was waiting in the queue
-      if (syncRecording && r.equal) await sync.resetQueue()
+      if (syncRecording && r.equal) await sync.afterUpload()
       return r
     }),
   // sync (shop computer)
@@ -451,17 +457,24 @@ const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|
  * so anything written here would be lost. Only reading, reports, exports and the connection screen work.
  * Backups, restore, reset and Google Drive belong to the shop computer.
  */
-const VIEW_ONLY_MESSAGE = 'جهاز البيت للعرض بس في المرحلة دي: السحابة نسخة من المحل وبتتبدل مع كل رفع، فأي تعديل هنا هيضيع. سجل من جهاز المحل.'
-function allowedInViewOnly(method: string): boolean {
-  if (/^(backup|cloud|system)\./.test(method) || method === 'app.reconnect') return false
-  return READ_ONLY.test(method)
+const VIEW_ONLY_MESSAGE = 'جهاز البيت للعرض بس لحد ما المزامنة تبدأ على جهاز المحل: السحابة لسه بتتبدل مع كل رفع من المحل، فأي تعديل هنا هيضيع. سجل من جهاز المحل.'
+const SHOP_ONLY_MESSAGE = 'دي من جهاز المحل بس.'
+function allowedInCloudMode(method: string): string | null {
+  // backups, restore, reset, Google Drive and the sync itself belong to the shop computer
+  if (/^(backup|cloud|system)\./.test(method) || method === 'app.reconnect' || (/^sync\./.test(method) && method !== 'sync.status'))
+    return SHOP_ONLY_MESSAGE
+  if (READ_ONLY.test(method)) return null
+  if (isOpKind(method) && homeCanWrite) return null
+  return VIEW_ONLY_MESSAGE
 }
 
 ipcMain.handle('api', async (_e, method: string, arg: unknown) => {
   const h = handlers[method]
   if (!h) return { ok: false, error: `Unknown method ${method}` }
-  if (config.mode === 'cloud' && !allowedInViewOnly(method))
-    return { ok: false, error: VIEW_ONLY_MESSAGE }
+  if (config.mode === 'cloud') {
+    const refused = allowedInCloudMode(method)
+    if (refused) return { ok: false, error: refused }
+  }
   try {
     const data = await h(arg)
     if (!READ_ONLY.test(method)) dirty = true

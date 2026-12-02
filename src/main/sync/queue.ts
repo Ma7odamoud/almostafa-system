@@ -32,3 +32,9 @@ export async function queueCounts(db: Queryable): Promise<QueueCounts> {
   )
   return r ?? { pending: 0, conflict: 0, sent: 0 }
 }
+
+/** Cloud database: has the shop computer started sending its operations here? */
+export async function shopIsSyncing(cloud: Queryable): Promise<boolean> {
+  const r = await cloud.one<{ n: number }>(`SELECT COUNT(*) AS n FROM dbo.sync_devices WHERE device = 'SHOP' AND last_seen_at IS NOT NULL`)
+  return (r?.n ?? 0) > 0
+}

@@ -16,6 +16,8 @@ export interface PushResult {
   sent: number
   duplicates: number
   conflicts: number
+  /** Operations applied with something for the owner to review (e.g. a balance below zero). */
+  notices: number
   /** Operations kept back because an earlier operation they depend on is in conflict. */
   waiting: number
   /** Set when sending stopped early (no connection, version mismatch…). */
@@ -67,7 +69,7 @@ export function referencedKeys(op: Pick<QueuedOp, 'kind' | 'payload'>): string[]
 }
 
 /** What a conflicting operation "owns": the rows it created and the row it changes. */
-function ownedKeys(op: QueuedOp): string[] {
+export function ownedKeys(op: QueuedOp): string[] {
   const keys = op.allocations.map(([t, id]) => `${t}:${id}`)
   const table = PRIMARY_TABLE[op.kind.split('.')[0]]
   const p = op.payload as Record<string, unknown> | number | null
@@ -111,6 +113,18 @@ async function markConflict(shop: Services, cloud: Services, op: QueuedOp, reaso
   })
 }
 
+/** An applied operation the owner should still look at: listed with the conflicts, nothing waits on it. */
+async function addReviewItem(cloud: Services, op: QueuedOp, reason: string): Promise<void> {
+  await cloud.db.exec(`INSERT INTO dbo.sync_conflicts(op_id, device, kind, reason, details, options) VALUES (@id, @dev, @k, @r, @d, @o)`, {
+    id: op.opId,
+    dev: op.device,
+    k: op.kind,
+    r: reason.slice(0, 1000),
+    d: JSON.stringify({ payload: op.payload, businessDate: op.businessDate, recordedAt: op.recordedAt, seq: op.seq, applied: true }),
+    o: JSON.stringify(['STOCKTAKE', 'REVERSE_SALE', 'ACCEPT'])
+  })
+}
+
 async function markFailed(shop: Services, op: QueuedOp, reason: string): Promise<void> {
   await shop.db.exec(`UPDATE dbo.sync_op_queue SET attempts = attempts + 1, last_error = @e WHERE seq = @s`, { e: reason.slice(0, 1000), s: op.seq })
 }
@@ -131,7 +145,7 @@ function isTechnical(e: unknown): boolean {
 }
 
 export async function pushQueue(shop: Services, cloud: Services, opts: { appVersion?: string | null; batch?: number } = {}): Promise<PushResult> {
-  const res: PushResult = { sent: 0, duplicates: 0, conflicts: 0, waiting: 0, stoppedReason: null }
+  const res: PushResult = { sent: 0, duplicates: 0, conflicts: 0, notices: 0, waiting: 0, stoppedReason: null }
   const problem = await versionProblem(cloud.db)
   if (problem) return { ...res, stoppedReason: problem }
 
@@ -153,8 +167,13 @@ export async function pushQueue(shop: Services, cloud: Services, opts: { appVers
     try {
       const r = await replayOp(cloud, op)
       await markSent(shop, op)
-      if (r.status === 'applied') res.sent++
-      else res.duplicates++
+      if (r.status === 'applied') {
+        res.sent++
+        for (const n of r.notices) {
+          await addReviewItem(cloud, op, n)
+          res.notices++
+        }
+      } else res.duplicates++
     } catch (e) {
       const msg = (e as Error).message ?? String(e)
       if (isTechnical(e)) {

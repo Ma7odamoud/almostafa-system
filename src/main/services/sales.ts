@@ -1,10 +1,10 @@
 import { ListFilterInput, ReverseInput, SaleInput } from '@shared/contracts'
-import { lineAmount, perMeter, wacIssueCost } from '@shared/money'
+import { lineAmount, perMeter, shortIssueCost } from '@shared/money'
 import type { Paged, Sale, SaleLine } from '@shared/types'
 import { AppError, type Database } from '../db/sqlserver'
 import { audit, lockFabric, moveStock } from '../accounting/stock'
 import { ensureCustomer, pageClause } from './common'
-import { insertRow } from '../sync/context'
+import { insertRow, shortageAllowed } from '../sync/context'
 
 const HEADER = `
   SELECT s.id, s.invoice_no, s.customer_id, COALESCE(s.customer_name, c.name) AS customer_name,
@@ -33,21 +33,21 @@ export class SalesService {
 
       // 1) lock every fabric and price each line at weighted-average cost (simulating the pool so
       //    several lines of the same fabric are costed in sequence)
-      const pools = new Map<number, { qty: number; value: number; reserved: number; name: string }>()
+      const pools = new Map<number, { qty: number; value: number; reserved: number; name: string; lastCost: number }>()
       const priced: { fabricId: number; qty: number; unitPrice: number; revenue: number; cost: number }[] = []
       for (const l of d.lines) {
         let p = pools.get(l.fabricId)
         if (!p) {
           const f = await lockFabric(q, l.fabricId)
           if (f.is_archived) throw new AppError(`الصنف "${f.name}" مؤرشف ولا يمكن البيع منه`)
-          p = { qty: f.stock_qty, value: f.stock_value, reserved: f.reserved_qty, name: f.name }
+          p = { qty: f.stock_qty, value: f.stock_value, reserved: f.reserved_qty, name: f.name, lastCost: f.last_purchase_cost }
           pools.set(l.fabricId, p)
         }
         const available = p.qty - p.reserved
-        if (l.qty > available) {
+        if (l.qty > available && !shortageAllowed()) {
           throw new AppError(`الكمية غير كافية من "${p.name}": المتاح ${(available / 100).toFixed(2)} م والمطلوب ${(l.qty / 100).toFixed(2)} م`)
         }
-        const cost = wacIssueCost(p.qty, p.value, l.qty)
+        const cost = shortIssueCost(p.qty, p.value, l.qty, p.lastCost)
         p.qty -= l.qty
         p.value -= cost
         priced.push({ ...l, revenue: lineAmount(l.qty, l.unitPrice), cost })

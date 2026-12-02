@@ -132,28 +132,57 @@ describe('documents made in the cloud', () => {
 })
 
 describe('conflicts', () => {
-  it('records a refused operation as a conflict, holds what depends on it, and sends the rest', async () => {
-    // the cloud sold almost all of the fabric meanwhile (home computer), the shop did not know yet
+  it('records a shop sale even when the cloud sold the fabric meanwhile, and lists it for review', async () => {
+    // the cloud sold almost all of the fabric (home computer), the shop did not know yet
     const f = await cloud.inventory.get(fabricId)
-    await cloud.sales.create({ date: D, lines: [{ fabricId, qty: f.stock_qty - m(1), unitPrice: egp(150) }] })
+    await cloud.sales.create({ date: D, lines: [{ fabricId, qty: f.stock_qty - f.reserved_qty - m(1), unitPrice: egp(150) }] })
     online = false
-    const big = await op('sales.create', { date: D, customerName: 'زبون المحل', lines: [{ fabricId, qty: m(5), unitPrice: egp(150) }] })
-    await op('sales.reverse', { id: big.id, date: D, reason: 'غلط' }) // depends on the conflicting sale
+    await op('sales.create', { date: D, customerName: 'زبون المحل', lines: [{ fabricId, qty: m(5), unitPrice: egp(150) }] })
+    online = true
+    const r = await pushQueue(shop, cloud)
+    expect(r).toMatchObject({ sent: 1, conflicts: 0, notices: 1, stoppedReason: null })
+    expect((await cloud.inventory.get(fabricId)).stock_qty).toBe(-m(4))
+    const c = await cloud.db.query<{ kind: string; reason: string }>(`SELECT kind, reason FROM dbo.sync_conflicts WHERE resolved_at IS NULL`)
+    expect(c).toHaveLength(1)
+    expect(c[0].reason).toContain('الرصيد بقى -4.00')
+    expect((await cloud.health.check(false)).issues).toEqual([])
+    // the program itself still refuses to sell what is not there
+    await expect(cloud.sales.create({ date: D, lines: [{ fabricId, qty: m(1), unitPrice: egp(150) }] })).rejects.toThrow('الكمية غير كافية')
+  })
+
+  it('records a refused operation as a conflict, holds what depends on it, and sends the rest', async () => {
+    const order = (await op('tailoring.save', {
+      customerName: 'محمد',
+      description: 'بدلة',
+      fabricSource: 'CUSTOMER',
+      suitPrice: egp(3000),
+      tailorFee: egp(1000),
+      extraCosts: 0,
+      orderDate: D,
+      measurements: '',
+      lines: [],
+      deposit: 0
+    })) as { id: number }
+    expect(await pushQueue(shop, cloud)).toMatchObject({ sent: 1 })
+    // at home the order was cancelled; the shop, offline, takes two payments on it and pays a bill
+    await cloud.tailoring.cancel({ id: order.id, date: D, reason: 'العميل لغى', fabricAction: 'RETURN', sunkCost: 0, refundDeposit: false } as never)
+    online = false
+    await op('tailoring.payment', { id: order.id, kind: 'PAYMENT', amount: egp(500), date: D, note: '' })
+    await op('tailoring.payment', { id: order.id, kind: 'PAYMENT', amount: egp(500), date: D, note: '' }) // same order: waits
     const cat = (await shop.expenses.categories(false))[0]
     await op('expenses.create', { categoryId: cat.id, name: 'مواصلات', amount: egp(50), date: D }) // independent
     online = true
-    await new Promise((r) => setTimeout(r, 10))
     const r = await pushQueue(shop, cloud)
     expect(r).toMatchObject({ sent: 1, conflicts: 1, waiting: 1, stoppedReason: null })
-    const c = await cloud.db.query<{ kind: string; reason: string }>(`SELECT kind, reason FROM dbo.sync_conflicts WHERE resolved_at IS NULL`)
+    const c = await cloud.db.query<{ kind: string; reason: string }>(
+      `SELECT kind, reason FROM dbo.sync_conflicts WHERE resolved_at IS NULL AND kind = 'tailoring.payment'`
+    )
     expect(c).toHaveLength(1)
-    expect(c[0].kind).toBe('sales.create')
-    expect(c[0].reason).toContain('الكمية غير كافية')
-    const counts = await queueCounts(shop.db)
-    expect(counts).toMatchObject({ conflict: 1, pending: 1 })
+    expect(c[0].reason).toContain('الطلب ملغي')
+    expect(await queueCounts(shop.db)).toMatchObject({ conflict: 1, pending: 1 })
     // sending again does not duplicate the conflict, and the dependent operation keeps waiting
     expect(await pushQueue(shop, cloud)).toMatchObject({ sent: 0, conflicts: 0, waiting: 1 })
-    expect((await cloud.db.query(`SELECT 1 AS x FROM dbo.sync_conflicts`)).length).toBe(1)
+    expect((await cloud.db.query(`SELECT 1 AS x FROM dbo.sync_conflicts`)).length).toBe(2)
   })
 
   it('knows which rows an operation points to', () => {
