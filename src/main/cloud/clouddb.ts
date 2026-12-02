@@ -5,6 +5,7 @@
  * "Upload" replaces every business table in the cloud with the shop's rows (same ids, so the same invoice
  * numbers), in ONE transaction: if the internet drops half way, the cloud stays exactly as it was.
  */
+import { ensureCloudIdRange } from '../sync/idrange'
 import { AppError, Database, type DbConfig, type Queryable } from '../db/sqlserver'
 import { REPLICATED_TABLES, SCHEMA_VERSION, migrate } from '../db/schema'
 
@@ -413,6 +414,8 @@ export class CloudDatabase {
         // re-validates every relation: a broken copy fails here and nothing is kept
         await t.exec(`ALTER TABLE dbo.${q(table)} WITH CHECK CHECK CONSTRAINT ALL`)
       }
+      // new rows made in the cloud get ids from the cloud range (SH-000001), never a future shop id
+      await ensureCloudIdRange(t)
       await t.exec(
         `MERGE dbo.sync_devices AS d USING (SELECT 'SHOP' AS device) AS s ON d.device = s.device
          WHEN MATCHED THEN UPDATE SET last_upload_at = SYSDATETIME(), schema_version = @v

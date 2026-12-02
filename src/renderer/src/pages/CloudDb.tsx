@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { CheckCircle2, CloudUpload, GitCompare, Home, PlugZap, Save, Store, XCircle } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { CheckCircle2, CloudUpload, GitCompare, Home, PlugZap, RefreshCw, Save, Send, Store, XCircle } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { api, useAsync } from '../lib/api'
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, Notice, PageHeader, cx, useAction, useUi } from '../components/ui'
@@ -96,6 +96,7 @@ export function CloudDb({ status, onReload }: { status: AppStatus; onReload: () 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <CloudLogin view={s} onSaved={settings.reload} />
           <CloudCheck enabled={!!s.server && s.hasPassword} />
+          {status.mode === 'local' && !s.demo && <SyncCard enabled={!!s.server && s.hasPassword} />}
           {status.mode === 'local' && !s.demo && <UploadCard enabled={!!s.server && s.hasPassword} />}
           {status.mode === 'local' && !s.demo && <CompareCard enabled={!!s.server && s.hasPassword} />}
           <ModeCard view={s} status={status} onChanged={onReload} />
@@ -224,6 +225,81 @@ function CompareTable({ result }: { result: CompareResult }) {
       </table>
       <div className="text-xs text-ink-400">وقت المقارنة: {new Date(result.checkedAt).toLocaleString('ar-EG')}</div>
     </div>
+  )
+}
+
+interface SyncStatus {
+  recording: boolean
+  pending: number
+  conflict: number
+  sent: number
+  lastSentAt: string | null
+  lastAttemptAt: string | null
+  lastError: string | null
+  sending: boolean
+}
+
+/** Shop computer: start the sync once, then watch what is waiting to reach the cloud. */
+function SyncCard({ enabled }: { enabled: boolean }) {
+  const st = useAsync(() => api<SyncStatus | null>('sync.status'), [])
+  const { busy, run } = useAction()
+  const { confirm, toast } = useUi()
+  const reload = st.reload
+  useEffect(() => {
+    const t = setInterval(reload, 10_000)
+    return () => clearInterval(t)
+  }, [reload])
+  const s = st.data
+  return (
+    <Card
+      title="المزامنة مع السحابة"
+      actions={
+        s?.recording ? (
+          <Button size="sm" icon={<Send className="size-4" />} loading={busy} onClick={() => run(async () => (await api('sync.send'), reload()))}>
+            ابعت دلوقتي
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            icon={<RefreshCw className="size-4" />}
+            disabled={!enabled || !s}
+            loading={busy}
+            onClick={async () => {
+              const ok = await confirm({
+                title: 'بدء المزامنة',
+                body: 'السيستم هيتأكد الأول إن السحابة مطابقة للمحل. بعد كده أي عملية تسجلها هتتبعت للسحابة لوحدها، حتى لو النت قطع ورجع.'
+              })
+              if (ok)
+                await run(async () => {
+                  await api('sync.start')
+                  toast('المزامنة بدأت')
+                  reload()
+                })
+            }}
+          >
+            ابدأ المزامنة
+          </Button>
+        )
+      }
+    >
+      {st.error && <ErrorBox>{st.error}</ErrorBox>}
+      {s && !s.recording && (
+        <p className="text-[13px] leading-6 text-ink-500">
+          المزامنة لسه ما بدأتش. لازم السحابة تكون نسخة مطابقة من المحل الأول: ارفع نسخة كاملة، واتأكد إن المقارنة طالعة متطابقة، وبعدين دوس "ابدأ المزامنة".
+        </p>
+      )}
+      {s?.recording && (
+        <table className="w-full text-[13px]">
+          <tbody>
+            <Row k="عمليات مستنية تتبعت" v={<Badge tone={s.pending ? 'amber' : 'green'}>{s.pending}</Badge>} />
+            <Row k="تعارضات محتاجة قرارك" v={<Badge tone={s.conflict ? 'red' : 'green'}>{s.conflict}</Badge>} />
+            <Row k="عمليات وصلت السحابة" v={s.sent} />
+            <Row k="آخر إرسال ناجح" v={s.lastSentAt ?? '—'} />
+            {s.lastError && <Row k="آخر مشكلة" v={<span className="text-red-600">{s.lastError}</span>} />}
+          </tbody>
+        </table>
+      )}
+    </Card>
   )
 }
 

@@ -1,0 +1,155 @@
+/**
+ * Shop computer: starts the sync and sends the queue to the cloud.
+ * Sending is safe to repeat at any time (each operation is applied once), so it simply runs after every
+ * change and every half minute while something is waiting, and backs off while the internet is down.
+ */
+import { CloudDatabase } from '../cloud/clouddb'
+import { AppError, type DbConfig } from '../db/sqlserver'
+import { createServices, type Services } from '../services'
+import { pushQueue, type PushResult } from './push'
+import { isRecording, queueCounts, setRecording, type QueueCounts } from './queue'
+
+export interface SyncStatus extends QueueCounts {
+  recording: boolean
+  lastSentAt: string | null
+  lastAttemptAt: string | null
+  lastError: string | null
+  sending: boolean
+}
+
+export class SyncEngine {
+  private cloud: Services | null = null
+  private sending: Promise<PushResult> | null = null
+  private again = false
+  private lastAttemptAt: string | null = null
+  private lastError: string | null = null
+  private failures = 0
+  private nextTryAt = 0
+
+  constructor(
+    private readonly shop: () => Services | null,
+    private readonly cloudCfg: () => DbConfig | null,
+    private readonly appVersion: string | null
+  ) {}
+
+  async status(): Promise<SyncStatus> {
+    const s = this.shop()
+    if (!s) throw new AppError('قاعدة البيانات غير متصلة')
+    const counts = await queueCounts(s.db)
+    const last = await s.db.one<{ at: string | null }>(`SELECT CONVERT(VARCHAR(19), MAX(sent_at), 120) AS at FROM dbo.sync_op_queue WHERE state = 'SENT'`)
+    return {
+      ...counts,
+      recording: await isRecording(s.db),
+      lastSentAt: last?.at ?? null,
+      lastAttemptAt: this.lastAttemptAt,
+      lastError: this.lastError,
+      sending: !!this.sending
+    }
+  }
+
+  private async openCloud(): Promise<Services> {
+    if (this.cloud) return this.cloud
+    const cfg = this.cloudCfg()
+    if (!cfg) throw new AppError('اكتب بيانات الاتصال بالسحابة واحفظها الأول')
+    // opening also brings the cloud's tables up to this program's version (updates go to the cloud first)
+    this.cloud = await createServices(cfg, () => ({ dir: '', keepAuto: 0, mirrorDir: null }))
+    return this.cloud
+  }
+
+  private async dropCloud(): Promise<void> {
+    const c = this.cloud
+    this.cloud = null
+    await c?.db.close().catch(() => undefined)
+  }
+
+  /**
+   * Starts the sync on the shop computer. The cloud must already be an exact copy of the shop (upload,
+   * then compare). From now on every change is also queued for the cloud.
+   */
+  async start(localName: string): Promise<SyncStatus> {
+    const s = this.shop()
+    if (!s) throw new AppError('قاعدة البيانات غير متصلة')
+    if (await isRecording(s.db)) return this.status()
+    const cfg = this.cloudCfg()
+    if (!cfg) throw new AppError('اكتب بيانات الاتصال بالسحابة واحفظها الأول')
+    const cloud = await CloudDatabase.open(cfg)
+    try {
+      const preview = await cloud.preview(s.db, localName)
+      if (preview.blockedReason) throw new AppError(preview.blockedReason)
+      const cmp = await cloud.compareWith(s.db)
+      if (!cmp.equal) {
+        const diff = cmp.tables.filter((t) => !t.equal).map((t) => t.table)
+        throw new AppError(`السحابة مش نسخة مطابقة من المحل (${diff.join('، ')}). ارفع نسخة كاملة من المحل الأول، وبعدين ابدأ المزامنة.`)
+      }
+    } finally {
+      await cloud.close().catch(() => undefined)
+    }
+    await this.resetQueue()
+    await setRecording(s.db, true)
+    return this.status()
+  }
+
+  /** After a full upload the cloud already has everything the queue held: it starts empty again. */
+  async resetQueue(): Promise<void> {
+    const s = this.shop()
+    if (!s) return
+    await s.db.exec(`DELETE FROM dbo.sync_op_queue`)
+    this.lastError = null
+    this.failures = 0
+    this.nextTryAt = 0
+  }
+
+  /** Send now (the "send now" button). Runs one pass; a call during a pass waits for it and runs once more. */
+  async sendNow(): Promise<PushResult> {
+    if (this.sending) {
+      this.again = true
+      return this.sending
+    }
+    this.sending = this.pass().finally(() => {
+      this.sending = null
+    })
+    const r = await this.sending
+    if (this.again) {
+      this.again = false
+      return this.sendNow()
+    }
+    return r
+  }
+
+  /** Background nudge: after a change, and on a timer. Never shows an error; it is kept for the status. */
+  kick(): void {
+    if (Date.now() < this.nextTryAt) return
+    void this.sendNow().catch(() => undefined)
+  }
+
+  private async pass(): Promise<PushResult> {
+    const s = this.shop()
+    if (!s) throw new AppError('قاعدة البيانات غير متصلة')
+    if (!(await isRecording(s.db))) throw new AppError('المزامنة لسه ما بدأتش على الجهاز ده')
+    this.lastAttemptAt = new Date().toISOString()
+    try {
+      const cloud = await this.openCloud()
+      const r = await pushQueue(s, cloud, { appVersion: this.appVersion })
+      this.lastError = r.stoppedReason
+      if (r.stoppedReason) await this.failed()
+      else this.failures = 0
+      return r
+    } catch (e) {
+      this.lastError = (e as Error).message
+      await this.failed()
+      throw e
+    }
+  }
+
+  /** Waits longer after each failure (2s, 4s, 8s… up to a minute), and reconnects next time. */
+  private async failed(): Promise<void> {
+    this.failures++
+    this.nextTryAt = Date.now() + Math.min(60_000, 2000 * 2 ** Math.min(this.failures - 1, 5))
+    await this.dropCloud()
+  }
+
+  async close(): Promise<void> {
+    await this.sending?.catch(() => undefined)
+    await this.dropCloud()
+  }
+}
