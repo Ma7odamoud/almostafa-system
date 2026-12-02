@@ -511,6 +511,16 @@ MIGRATIONS.push({
   ]
 })
 
+MIGRATIONS.push({
+  version: 9,
+  name: 'a shop operation the owner chose to drop after a conflict',
+  batches: [
+    `ALTER TABLE dbo.sync_op_queue DROP CONSTRAINT CK_sync_op_queue_state`,
+    `ALTER TABLE dbo.sync_op_queue ADD CONSTRAINT CK_sync_op_queue_state CHECK (state IN ('PENDING','SENT','CONFLICT','DROPPED'))`,
+    `ALTER TABLE dbo.sync_op_queue ADD resolution NVARCHAR(200) NULL, resolved_at DATETIME2(0) NULL`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {

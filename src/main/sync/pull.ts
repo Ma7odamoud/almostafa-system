@@ -60,7 +60,7 @@ async function pendingCount(shop: Queryable): Promise<number> {
   return r?.n ?? 0
 }
 
-interface TableChanges {
+export interface TableChanges {
   table: string
   cols: ColumnInfo[]
   rows: Record<string, unknown>[]
@@ -130,7 +130,7 @@ export async function pullChanges(shop: Services, cloud: Services): Promise<Pull
   return result
 }
 
-async function upsertRows(t: Queryable, c: TableChanges, keep: Set<string>, result: PullResult): Promise<void> {
+export async function upsertRows(t: Queryable, c: TableChanges, keep: Set<string>, result: PullResult): Promise<void> {
   if (c.rows.length === 0) return
   const natural = c.table === 'settings'
   const key = natural ? 'k' : 'id'

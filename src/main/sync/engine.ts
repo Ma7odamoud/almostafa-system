@@ -56,7 +56,7 @@ export class SyncEngine {
     }
   }
 
-  private async openCloud(): Promise<Services> {
+  async openCloud(): Promise<Services> {
     if (this.cloud) return this.cloud
     const cfg = this.cloudCfg()
     if (!cfg) throw new AppError('اكتب بيانات الاتصال بالسحابة واحفظها الأول')

@@ -14,6 +14,7 @@ import { resetAllData } from './reset'
 import { OPS, isOpKind, recordOp, type OpKind } from './sync/ops'
 import { isRecording, shopIsSyncing } from './sync/queue'
 import { SyncEngine } from './sync/engine'
+import { dropRefused, markReviewed, openInCloud, refusedInShop, retryRefused, type ConflictItem } from './sync/conflicts'
 import { WORKER_FLAG, installWorker, removeWorker, runSyncWorker, workerInfo } from './worker'
 
 let services: Services | null = null
@@ -328,6 +329,37 @@ const handlers: Record<string, Handler> = {
     removeWorker()
     return workerInfo(services?.db ?? null)
   },
+  // sync conflicts
+  'conflicts.list': async (): Promise<{ items: ConflictItem[]; cloudError: string | null }> => {
+    const s = need()
+    if (config.mode === 'cloud') return { items: await openInCloud(s.db, true), cloudError: null }
+    const items = await refusedInShop(s)
+    if (!syncRecording) return { items, cloudError: null }
+    try {
+      items.push(...(await openInCloud((await sync.openCloud()).db, false)))
+      return { items, cloudError: null }
+    } catch (e) {
+      return { items, cloudError: (e as Error).message }
+    }
+  },
+  'conflicts.retry': async (a: { seq: number }) => {
+    localDb()
+    await retryRefused(need(), await sync.openCloud(), Number(a.seq))
+    await sync.sendNow().catch(() => undefined)
+    return true
+  },
+  'conflicts.drop': (a: { seq: number }) =>
+    exclusive('جاري إلغاء العملية', async () => {
+      localDb()
+      const r = await dropRefused(need(), await sync.openCloud(), Number(a.seq))
+      await sync.sendNow().catch(() => undefined)
+      return r
+    }),
+  'conflicts.review': async (a: { id: number }) => {
+    const db = config.mode === 'cloud' ? need().db : (await sync.openCloud()).db
+    await markReviewed(db, Number(a.id), config.mode === 'cloud' ? 'HOME' : 'SHOP')
+    return true
+  },
   'sync.send': async () => {
     localDb()
     await sync.sendNow()
@@ -507,6 +539,8 @@ function allowedInCloudMode(method: string): string | null {
     return SHOP_ONLY_MESSAGE
   if (READ_ONLY.test(method)) return null
   if (isOpKind(method) && homeCanWrite) return null
+  if (method === 'conflicts.review') return null // the home computer can mark an item as reviewed
+  if (/^conflicts\./.test(method)) return 'القرار ده من جهاز المحل، لأن العملية مستنية هناك.'
   return VIEW_ONLY_MESSAGE
 }
 

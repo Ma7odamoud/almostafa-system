@@ -74,7 +74,7 @@ export interface QueuedOp {
   appVersion: string | null
 }
 
-export async function readQueue(s: Services, state: 'PENDING' | 'SENT' | 'CONFLICT' = 'PENDING', limit = 100): Promise<QueuedOp[]> {
+export async function readQueue(s: Services, state: 'PENDING' | 'SENT' | 'CONFLICT' | 'DROPPED' = 'PENDING', limit = 100): Promise<QueuedOp[]> {
   const rows = await s.db.query<{
     seq: number
     op_id: string

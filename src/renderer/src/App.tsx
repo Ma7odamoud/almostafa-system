@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
-import { BarChart3, Cloud, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
+import { BarChart3, Cloud, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import { api, useAsync } from './lib/api'
@@ -15,6 +15,7 @@ import { Transactions } from './pages/Transactions'
 import { Backup } from './pages/Backup'
 import { Settings } from './pages/Settings'
 import { CloudDb, CloudLogin, type CloudSettingsView } from './pages/CloudDb'
+import { SyncConflicts } from './pages/SyncConflicts'
 
 const NAV = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard },
@@ -26,7 +27,8 @@ const NAV = [
   { to: '/transactions', label: 'سجل المعاملات', icon: History },
   { to: '/backup', label: 'النسخ الاحتياطي', icon: DatabaseBackup },
   { to: '/settings', label: 'الإعدادات', icon: SettingsIcon },
-  { to: '/cloud-db', label: 'الاتصال بالسحابة', icon: Cloud }
+  { to: '/cloud-db', label: 'الاتصال بالسحابة', icon: Cloud },
+  { to: '/sync-conflicts', label: 'تعارضات المزامنة', icon: GitMerge }
 ]
 
 interface SyncLineStatus {
@@ -58,18 +60,18 @@ function SyncLine({ initial }: { initial: NonNullable<AppStatus['sync']> }) {
       ? `جاري الإرسال — ${st.pending} عمليات مستنية`
       : 'كل حاجة وصلت السحابة'
   return (
-    <NavLink to="/cloud-db" className="mt-2 block rounded-md hover:text-white">
-      <div className="flex items-center gap-1.5">
+    <div className="mt-2">
+      <NavLink to="/cloud-db" className="flex items-center gap-1.5 rounded-md hover:text-white">
         <span className={cx('size-2 rounded-full', offline ? 'bg-amber-400' : st.pending > 0 ? 'bg-sky-400' : 'bg-emerald-400')} />
         <span>{text}</span>
-      </div>
+      </NavLink>
       {st.conflict > 0 && (
-        <div className="mt-1 flex items-center gap-1.5 font-semibold text-red-300">
+        <NavLink to="/sync-conflicts" className="mt-1 flex items-center gap-1.5 font-semibold text-red-300">
           <span className="grid min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] text-white">{st.conflict}</span>
           تعارضات محتاجة قرارك
-        </div>
+        </NavLink>
       )}
-    </NavLink>
+    </div>
   )
 }
 
@@ -94,7 +96,7 @@ export function App() {
           </div>
         </div>
         <nav className="flex flex-1 flex-col gap-0.5 px-3">
-          {NAV.filter((n) => s.mode === 'local' || !SHOP_ONLY.has(n.to)).map((n) => (
+          {NAV.filter((n) => (s.mode === 'local' || !SHOP_ONLY.has(n.to)) && (n.to !== '/sync-conflicts' || s.mode === 'cloud' || !!s.sync)).map((n) => (
             <NavLink
               key={n.to}
               to={n.to}
@@ -108,6 +110,9 @@ export function App() {
             >
               <n.icon className="size-[18px]" />
               {n.label}
+              {n.to === '/sync-conflicts' && !!s.sync?.conflict && (
+                <span className="ms-auto grid min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] text-white">{s.sync.conflict}</span>
+              )}
             </NavLink>
           ))}
         </nav>
@@ -142,6 +147,7 @@ export function App() {
             <Route path="/backup" element={<Backup />} />
             <Route path="/settings" element={<Settings status={s} onReload={status.reload} />} />
             <Route path="/cloud-db" element={<CloudDb status={s} onReload={status.reload} />} />
+            <Route path="/sync-conflicts" element={<SyncConflicts status={s} />} />
           </Routes>
         </div>
       </main>

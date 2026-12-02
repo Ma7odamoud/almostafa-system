@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { CheckCircle2, CloudUpload, GitCompare, Home, PlugZap, RefreshCw, Save, Send, Store, XCircle } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
@@ -292,7 +293,18 @@ function SyncCard({ enabled }: { enabled: boolean }) {
         <table className="w-full text-[13px]">
           <tbody>
             <Row k="عمليات مستنية تتبعت" v={<Badge tone={s.pending ? 'amber' : 'green'}>{s.pending}</Badge>} />
-            <Row k="تعارضات محتاجة قرارك" v={<Badge tone={s.conflict ? 'red' : 'green'}>{s.conflict}</Badge>} />
+            <Row
+              k="تعارضات محتاجة قرارك"
+              v={
+                s.conflict ? (
+                  <Link to="/sync-conflicts" className="underline">
+                    <Badge tone="red">{s.conflict}</Badge> افتح شاشة التعارضات
+                  </Link>
+                ) : (
+                  <Badge tone="green">0</Badge>
+                )
+              }
+            />
             <Row k="عمليات وصلت السحابة" v={s.sent} />
             <Row k="آخر إرسال ناجح" v={s.lastSentAt ?? '—'} />
             {s.lastError && <Row k="آخر مشكلة" v={<span className="text-red-600">{s.lastError}</span>} />}
