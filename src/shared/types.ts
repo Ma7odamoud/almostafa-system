@@ -27,6 +27,8 @@ export interface Fabric {
   low_stock_qty: number | null
   is_low: boolean
   is_archived: boolean
+  /** listed on the website (it reads price and available meters live from the cloud) */
+  show_on_website: boolean
   notes: string | null
   has_history: boolean
   /** only an opening balance so far: quantity edits correct the opening, and the fabric may be deleted */
@@ -160,6 +162,43 @@ export interface TailoringPayment {
   note: string | null
 }
 
+/** One garment of a tailoring order (two suits with different fabrics = two items). */
+export interface TailoringItem {
+  id: number
+  item_type: string
+  fabric_source: 'STORE' | 'CUSTOMER'
+  fabric_id: number | null
+  fabric_name: string | null
+  sku: string | null
+  qty: number | null
+  price: number
+  tailor_fee: number
+  notes: string | null
+  line_state: string | null
+}
+
+/** A customer with measurements and the totals of the tailoring orders. */
+export interface Customer {
+  id: number
+  name: string
+  phone: string | null
+  notes: string | null
+  app_id: number | null
+  measurements: string | null
+  jacket_notes: string | null
+  trouser_notes: string | null
+  jacket_tailor: string | null
+  trouser_tailor: string | null
+  shirt_tailor: string | null
+  created_at: string
+  orders: number
+  open_orders: number
+  total: number
+  paid: number
+  remaining: number
+  last_order: string | null
+}
+
 export interface TailoringOrder {
   id: number
   order_no: string
@@ -191,6 +230,11 @@ export interface TailoringOrder {
   paid: number
   remaining: number
   fabric_names?: string
+  /** recorded from the customers app */
+  from_app?: number
+  item_count?: number
+  item_types?: string | null
+  items?: TailoringItem[]
   lines?: TailoringLine[]
   entries?: TailoringEntry[]
   payments?: TailoringPayment[]

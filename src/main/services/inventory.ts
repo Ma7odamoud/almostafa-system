@@ -19,7 +19,7 @@ export const FABRIC_SELECT = `
          CASE WHEN f.stock_qty > 0 THEN (f.stock_value * 100 + f.stock_qty / 2) / f.stock_qty ELSE f.last_purchase_cost END AS avg_cost,
          f.low_stock_qty,
          CAST(CASE WHEN f.low_stock_qty IS NOT NULL AND f.stock_qty - f.reserved_qty <= f.low_stock_qty THEN 1 ELSE 0 END AS BIT) AS is_low,
-         f.is_archived, f.notes,
+         f.is_archived, f.show_on_website, f.notes,
          CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.stock_movements m WHERE m.fabric_id = f.id)
                      OR EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.fabric_id = f.id) THEN 1 ELSE 0 END AS BIT) AS has_history,
          CAST(CASE WHEN ${OPENING_ONLY('f.id')} THEN 1 ELSE 0 END AS BIT) AS can_delete,
@@ -200,6 +200,16 @@ export class InventoryService {
     return this.get(id)
   }
 
+  /** Shows the fabric on the website or hides it (the website reads it live from the cloud). */
+  async setOnWebsite(id: number, show: boolean): Promise<Fabric> {
+    await this.db.tx(async (q) => {
+      await lockFabric(q, id)
+      await q.exec(`UPDATE dbo.fabrics SET show_on_website=@w, updated_at=${sqlNow()} WHERE id=@id`, { w: show, id })
+      await audit(q, show ? 'WEBSITE_SHOW' : 'WEBSITE_HIDE', 'fabric', id)
+    })
+    return this.get(id)
+  }
+
   /** Physical count correction. Booked as an ADJUSTMENT movement (gain/loss shown in reports). */
   async adjust(input: StockAdjustInput): Promise<{ qtyDelta: number; valueDelta: number }> {
     const d = StockAdjustInput.parse(input)
@@ -314,25 +324,5 @@ export class InventoryService {
 
   async archiveSupplier(id: number, archived: boolean): Promise<void> {
     await this.db.tx((q) => q.exec('UPDATE dbo.suppliers SET is_archived=@a WHERE id=@id', { a: archived, id }))
-  }
-
-  async customers(search?: string | null): Promise<Lookup[]> {
-    return this.db.query<Lookup>(
-      `SELECT TOP 50 id, name, phone, notes FROM dbo.customers
-        ${search ? 'WHERE name LIKE @s OR phone LIKE @s' : ''} ORDER BY name`,
-      { s: search ? `%${search}%` : null }
-    )
-  }
-
-  async saveCustomer(input: NamedInput): Promise<Lookup> {
-    const d = NamedInput.parse(input)
-    return this.db.tx(async (q) => {
-      if (d.id) {
-        await q.exec('UPDATE dbo.customers SET name=@n, phone=@p, notes=@notes WHERE id=@id', { n: d.name, p: d.phone, notes: d.notes, id: d.id })
-        return { id: d.id, name: d.name, phone: d.phone }
-      }
-      const id = await insertRow(q, 'customers', { name: d.name, phone: d.phone, notes: d.notes })
-      return { id, name: d.name, phone: d.phone }
-    })
   }
 }

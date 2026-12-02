@@ -1,7 +1,8 @@
 import { BrowserWindow } from 'electron'
 import { formatDateAr } from '@shared/dates'
 import { egpPlain, formatEGP, formatMeters } from '@shared/money'
-import type { Sale } from '@shared/types'
+import { LOWER_KEYS, MEASUREMENT_LABELS, UPPER_KEYS, parseMeasurements, type MeasurementKey } from '@shared/measurements'
+import type { Customer, Sale } from '@shared/types'
 
 export interface ShopInfo {
   name: string
@@ -85,6 +86,66 @@ export async function printHtml(html: string): Promise<boolean> {
         else reject(new Error(`تعذرت الطباعة: ${reason}`))
       })
     )
+  } finally {
+    win.destroy()
+  }
+}
+
+/** The customer's measurement slip (for the tailor): measurements, notes and tailor names. */
+export function measurementSlipHtml(c: Customer, shop: Pick<ShopInfo, 'name' | 'phone'>, scope: 'both' | 'jacket' | 'trouser' = 'both'): string {
+  const m = parseMeasurements(c.measurements)
+  const group = (title: string, keys: readonly MeasurementKey[], notes: string | null, tailor: string | null) => `
+    <div class="grp">
+      <h3>${esc(title)}</h3>
+      <table>${keys
+        .map((k) => `<tr><th>${esc(MEASUREMENT_LABELS[k])}</th><td class="n">${esc(m[k] || '—')}</td></tr>`)
+        .join('')}</table>
+      ${notes ? `<div class="note">ملاحظات: ${esc(notes)}</div>` : ''}
+      ${tailor ? `<div class="note">الترزي: ${esc(tailor)}</div>` : ''}
+    </div>`
+  const parts: string[] = []
+  if (scope !== 'trouser') parts.push(group('الجاكيت', UPPER_KEYS, c.jacket_notes, c.jacket_tailor))
+  if (scope !== 'jacket') parts.push(group('البنطلون', LOWER_KEYS, c.trouser_notes, c.trouser_tailor))
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(c.name)}</title><style>
+    @page { margin: 8mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; color: #111; font-size: 13px; margin: 0; background: #fff; }
+    .wrap { max-width: 520px; margin: 0 auto; padding: 14px; }
+    .head { text-align: center; border-bottom: 2px solid #111; padding-bottom: 6px; margin-bottom: 10px; }
+    .shop { font-size: 20px; font-weight: 800; }
+    .muted { color: #555; font-size: 11px; }
+    .who { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 14px; }
+    .grids { display: grid; grid-template-columns: ${scope === 'both' ? '1fr 1fr' : '1fr'}; gap: 12px; }
+    .grp h3 { margin: 0 0 6px; font-size: 15px; background: #eee; padding: 4px 8px; border-radius: 4px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #ccc; padding: 5px 6px; text-align: right; }
+    th { font-weight: 600; width: 55%; }
+    .n { text-align: left; direction: ltr; font-weight: 800; font-size: 15px; }
+    .note { margin-top: 6px; font-size: 12px; }
+    .foot { margin-top: 12px; font-size: 12px; }
+  </style></head><body><div class="wrap">
+    <div class="head">
+      <div class="shop">${esc(shop.name)}</div>
+      ${shop.phone ? `<div class="muted" dir="ltr">${esc(shop.phone)}</div>` : ''}
+      <div class="muted">ورقة مقاسات</div>
+    </div>
+    <div class="who"><b>${esc(c.name)}</b>${c.phone ? `<span dir="ltr">${esc(c.phone)}</span>` : ''}</div>
+    <div class="grids">${parts.join('')}</div>
+    ${c.shirt_tailor ? `<div class="foot">ترزي القميص: ${esc(c.shirt_tailor)}</div>` : ''}
+    ${c.notes ? `<div class="foot">ملاحظات: ${esc(c.notes)}</div>` : ''}
+    <div class="foot muted">${formatDateAr(new Date().toISOString().slice(0, 10))}</div>
+  </div></body></html>`
+}
+
+/** Renders a page to a PNG picture (the slip "as an image" to send on WhatsApp). */
+export async function htmlToPng(html: string, width = 560): Promise<Buffer> {
+  const win = new BrowserWindow({ show: false, width, height: 800, useContentSize: true, webPreferences: { javascript: true, offscreen: true } })
+  try {
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+    const height = Number(await win.webContents.executeJavaScript('document.documentElement.scrollHeight')) || 800
+    win.setContentSize(width, Math.min(Math.max(height, 200), 4000))
+    await new Promise((r) => setTimeout(r, 150))
+    return (await win.webContents.capturePage()).toPNG()
   } finally {
     win.destroy()
   }

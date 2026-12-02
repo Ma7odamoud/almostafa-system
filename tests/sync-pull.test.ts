@@ -59,7 +59,7 @@ afterAll(async () => {
 describe('changes made in the cloud reach the shop', () => {
   it('brings the home computer\'s night work to the shop in the morning, identical', async () => {
     // at home, directly on the cloud
-    const cust = await cloud.inventory.saveCustomer({ name: 'عميل من البيت', phone: '01099999999', notes: '' })
+    const cust = await cloud.customers.save({ name: 'عميل من البيت', phone: '01099999999', notes: '' })
     const sale = await cloud.sales.create({ date: D, customerId: cust.id, lines: [{ fabricId: linen, qty: m(4), unitPrice: egp(150) }] })
     await cloud.purchases.create({ date: D, lines: [{ fabricId: wool, qty: m(10), unitCost: egp(160) }] })
     const f = await cloud.inventory.get(wool)
@@ -94,7 +94,7 @@ describe('changes made in the cloud reach the shop', () => {
     const s = await op('sales.create', { date: D, lines: [{ fabricId: linen, qty: m(1), unitPrice: egp(150) }] })
     expect(s.id).toBeLessThan(CLOUD_ID_BASE)
     expect(s.invoice_no).toMatch(/^S-0000\d\d$/)
-    const c = await shop.inventory.saveCustomer({ name: 'زبون المحل', phone: '01000000002', notes: '' })
+    const c = await shop.customers.save({ name: 'زبون المحل', phone: '01000000002', notes: '' })
     expect(c.id).toBeLessThan(CLOUD_ID_BASE)
     await engine.sendNow()
     // the customer was saved outside an operation in this test, so leave the customers table out
