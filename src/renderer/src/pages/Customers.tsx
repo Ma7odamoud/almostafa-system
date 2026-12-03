@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
-import { ImageDown, MessageCircle, Pencil, Plus, Printer, Search, Smartphone } from 'lucide-react'
-import type { Customer, Paged, TailoringOrder } from '@shared/types'
+import { Combine, ImageDown, Scissors, MessageCircle, Pencil, Plus, Printer, Search, Smartphone, Trash2, Users, X } from 'lucide-react'
+import type { Customer, CustomerDuplicateGroup, CustomerRemoveResult, Lookup, Paged, TailoringOrder } from '@shared/types'
 import { LOWER_KEYS, MEASUREMENT_LABELS, UPPER_KEYS, parseMeasurements, type MeasurementKey, type Measurements } from '@shared/measurements'
 import { formatEGP } from '@shared/money'
 import { api, notifyChanged, useAsync, useDebounced } from '../lib/api'
 import { STATUS_LABEL, STATUS_TONE } from '../lib/labels'
-import { Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Pagination, Textarea, cx, useAction } from '../components/ui'
-import { OrderDetailStandalone } from './Tailoring'
+import { Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Pagination, Textarea, cx, useAction, useUi } from '../components/ui'
+import { ItemsOrderForm, OrderDetailStandalone } from './Tailoring'
 
 /** WhatsApp wants the number with the country code and digits only (Egypt: 20). */
 export function whatsappUrl(phone: string | null | undefined): string | null {
@@ -25,6 +25,33 @@ export function Customers() {
   const [form, setForm] = useState<Customer | 'new' | null>(null)
   const q = useDebounced(search)
   const list = useAsync(() => api<Paged<Customer>>('customers.list', { page, pageSize: 50, search: q || null }), [page, q])
+  const [picked, setPicked] = useState<Map<number, Customer>>(new Map())
+  const [merging, setMerging] = useState<Customer[] | null>(null)
+  const [dupes, setDupes] = useState(false)
+  const [orderFor, setOrderFor] = useState<Lookup | null>(null)
+  const removeCustomers = useRemoveCustomers()
+  const rows = list.data?.rows ?? []
+  const pickedHere = rows.filter((c) => picked.has(c.id)).length
+  const toggle = (c: Customer) =>
+    setPicked((p) => {
+      const n = new Map(p)
+      if (n.has(c.id)) n.delete(c.id)
+      else n.set(c.id, c)
+      return n
+    })
+  const toggleAll = () =>
+    setPicked((p) => {
+      const n = new Map(p)
+      if (pickedHere === rows.length) rows.forEach((c) => n.delete(c.id))
+      else rows.forEach((c) => n.set(c.id, c))
+      return n
+    })
+  const removePicked = async () => {
+    const r = await removeCustomers([...picked.values()])
+    if (!r) return
+    setPicked(new Map())
+    list.reload()
+  }
 
   return (
     <>
@@ -32,9 +59,14 @@ export function Customers() {
         title="العملاء"
         subtitle="المقاسات والترزية وكل طلبات العميل — نفس العملاء اللي في برنامج إدارة العملاء على الكمبيوتر والموبايل"
         actions={
-          <Button variant="brand" icon={<Plus className="size-4" />} onClick={() => setForm('new')}>
-            عميل جديد
-          </Button>
+          <>
+            <Button icon={<Users className="size-4" />} onClick={() => setDupes(true)}>
+              العملاء المكررين
+            </Button>
+            <Button variant="brand" icon={<Plus className="size-4" />} onClick={() => setForm('new')}>
+              عميل جديد
+            </Button>
+          </>
         }
       />
       <Card pad={false}>
@@ -43,6 +75,23 @@ export function Customers() {
             <Search className="absolute right-3 top-3 size-4 text-ink-300" />
             <Input className="pr-9" placeholder="دور بالاسم أو الموبايل" value={search} onChange={(e) => (setSearch(e.target.value), setPage(1))} />
           </div>
+          {picked.size > 0 && (
+            <>
+              <div className="flex-1" />
+              <span className="text-sm text-ink-500">محدد {picked.size} عميل</span>
+              <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={() => setPicked(new Map())}>
+                إلغاء التحديد
+              </Button>
+              {picked.size > 1 && (
+                <Button size="sm" icon={<Combine className="size-4" />} onClick={() => setMerging([...picked.values()])}>
+                  دمج المحدد في عميل واحد
+                </Button>
+              )}
+              <Button size="sm" variant="danger" icon={<Trash2 className="size-4" />} onClick={removePicked}>
+                مسح المحدد ({picked.size})
+              </Button>
+            </>
+          )}
         </div>
         {list.loading && !list.data ? (
           <Loading />
@@ -53,6 +102,18 @@ export function Customers() {
             <table className="tbl">
               <thead>
                 <tr>
+                  <th className="w-10">
+                    <input
+                      type="checkbox"
+                      className="size-4 cursor-pointer accent-navy-600 align-middle"
+                      aria-label="تحديد كل العملاء في الصفحة"
+                      checked={rows.length > 0 && pickedHere === rows.length}
+                      ref={(el) => {
+                        if (el) el.indeterminate = pickedHere > 0 && pickedHere < rows.length
+                      }}
+                      onChange={toggleAll}
+                    />
+                  </th>
                   <th>العميل</th>
                   <th>الموبايل</th>
                   <th>الطلبات</th>
@@ -64,7 +125,10 @@ export function Customers() {
               </thead>
               <tbody>
                 {list.data.rows.map((c) => (
-                  <tr key={c.id} className="clickable" onClick={() => setOpen(c.id)}>
+                  <tr key={c.id} className={cx('clickable', picked.has(c.id) && 'bg-red-50/60')} onClick={() => setOpen(c.id)}>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" className="size-4 cursor-pointer accent-navy-600 align-middle" aria-label={`تحديد ${c.name}`} checked={picked.has(c.id)} onChange={() => toggle(c)} />
+                    </td>
                     <td className="font-semibold">
                       {c.name} {c.app_id && <Smartphone className="inline size-3.5 text-ink-300" aria-label="من برنامج العملاء" />}
                     </td>
@@ -85,14 +149,247 @@ export function Customers() {
           </>
         )}
       </Card>
-      {open && <CustomerDetail id={open} onClose={() => setOpen(null)} onEdit={(c) => setForm(c)} />}
-      {form && <CustomerForm customer={form === 'new' ? undefined : form} onClose={() => setForm(null)} onSaved={(id) => setOpen(id)} />}
+      {open && (
+        <CustomerDetail
+          id={open}
+          onClose={() => setOpen(null)}
+          onEdit={(c) => setForm(c)}
+          onNewOrder={(c) => setOrderFor({ id: c.id, name: c.name, phone: c.phone })}
+          onRemove={async (c) => {
+            const r = await removeCustomers([c])
+            if (r?.deleted.length) {
+              setOpen(null)
+              setPicked((p) => {
+                const n = new Map(p)
+                n.delete(c.id)
+                return n
+              })
+              list.reload()
+            }
+          }}
+        />
+      )}
+      {merging && (
+        <MergeModal
+          customers={merging}
+          onClose={() => setMerging(null)}
+          onDone={() => {
+            setMerging(null)
+            setPicked(new Map())
+          }}
+        />
+      )}
+      {dupes && <DuplicatesModal onClose={() => setDupes(false)} />}
+      {form && (
+        <CustomerForm
+          customer={form === 'new' ? undefined : form}
+          onClose={() => setForm(null)}
+          onSaved={(id) => setOpen(id)}
+          onSavedWithOrder={(c) => setOrderFor(c)}
+        />
+      )}
+      {orderFor && <ItemsOrderForm customer={orderFor} onClose={() => setOrderFor(null)} onSaved={() => setOpen(orderFor.id)} />}
     </>
   )
 }
 
+// ---------------------------------------------------------------- delete
+/** Asks, deletes, and says what happened (customers with invoices or orders are kept). */
+function useRemoveCustomers() {
+  const { confirm, toast } = useUi()
+  return async (list: Customer[]): Promise<CustomerRemoveResult | null> => {
+    if (!list.length) return null
+    const withOrders = list.filter((c) => c.orders > 0)
+    const names = list.slice(0, 8).map((c) => c.name)
+    const ok = await confirm({
+      title: list.length === 1 ? `مسح العميل «${list[0].name}»` : `مسح ${list.length} عميل`,
+      danger: true,
+      confirmText: list.length === 1 ? 'امسح العميل' : `امسح ${list.length} عميل`,
+      body: (
+        <div>
+          {list.length > 1 && (
+            <div className="mb-2">
+              {names.join('، ')}
+              {list.length > names.length && ` و${list.length - names.length} غيرهم`}
+            </div>
+          )}
+          <div>المسح نهائي، ومش هينفع ترجعه. العميل هيتمسح من السيستم ومن برنامج العملاء على الكمبيوتر والموبايل.</div>
+          {withOrders.length > 0 && (
+            <div className="mt-2 text-amber-700">
+              {withOrders.length === 1 ? `«${withOrders[0].name}» عليه طلبات، فمش هيتمسح.` : `${withOrders.length} منهم عليهم طلبات، فمش هيتمسحوا.`} العميل اللي عليه طلبات أو فواتير بيفضل عشان الحسابات.
+            </div>
+          )}
+        </div>
+      )
+    })
+    if (!ok) return null
+    try {
+      const r = await api<CustomerRemoveResult>('customers.remove', { ids: list.map((c) => c.id) })
+      notifyChanged()
+      if (r.kept.length && !r.deleted.length) toast(r.kept.length === 1 ? `ما اتمسحش: «${r.kept[0].name}» ${r.kept[0].reason}` : `ما اتمسحش حد: كلهم عليهم طلبات أو فواتير`, 'err')
+      else if (r.kept.length) toast(`اتمسح ${r.deleted.length} عميل، وفضل ${r.kept.length} عليهم طلبات أو فواتير`)
+      else toast(r.deleted.length === 1 ? 'العميل اتمسح' : `اتمسح ${r.deleted.length} عميل`)
+      return r
+    } catch (e) {
+      toast((e as Error).message, 'err')
+      return null
+    }
+  }
+}
+
+// ---------------------------------------------------------------- merge
+function measurementCount(c: Customer): number {
+  return Object.keys(parseMeasurements(c.measurements)).length
+}
+
+/** Who stays by default: the one with orders, then the one with measurements, then the oldest. */
+function defaultKeep(list: Customer[]): number {
+  return [...list].sort((a, b) => b.orders - a.orders || measurementCount(b) - measurementCount(a) || a.id - b.id)[0].id
+}
+
+function MergeChoice({ customers, keep, onKeep }: { customers: Customer[]; keep: number; onKeep: (id: number) => void }) {
+  return (
+    <table className="tbl rounded-lg border border-ink-200">
+      <thead>
+        <tr>
+          <th className="w-24">يفضل</th>
+          <th>العميل</th>
+          <th>الموبايل</th>
+          <th>الطلبات</th>
+          <th>المقاسات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {customers.map((c) => (
+          <tr key={c.id} className={cx('clickable', keep === c.id && 'bg-emerald-50')} onClick={() => onKeep(c.id)}>
+            <td>
+              <input type="radio" className="size-4 accent-navy-600 align-middle" checked={keep === c.id} onChange={() => onKeep(c.id)} aria-label={`يفضل ${c.name}`} />
+            </td>
+            <td className="font-semibold">
+              {c.name} {c.app_id && <Smartphone className="inline size-3.5 text-ink-300" aria-label="من برنامج العملاء" />}
+            </td>
+            <td className="num text-ink-500">{c.phone ?? '—'}</td>
+            <td className="num">{c.orders}</td>
+            <td className="num">{measurementCount(c) ? `${measurementCount(c)} مقاس` : '—'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+const MERGE_NOTE = 'الطلبات كلها هتتنقل للعميل اللي هيفضل، وأي مقاس أو موبايل أو ملاحظة ناقصة عنده هتتاخد من التانيين، وبعدين التانيين يتمسحوا. ده بيحصل في السيستم وبرنامج العملاء.'
+
+function MergeModal({ customers, onClose, onDone }: { customers: Customer[]; onClose: () => void; onDone: () => void }) {
+  const [keep, setKeep] = useState(() => defaultKeep(customers))
+  const { busy, run } = useAction()
+  const go = () =>
+    run(async () => {
+      await api('customers.merge', { keepId: keep, ids: customers.map((c) => c.id) })
+      notifyChanged()
+      onDone()
+    }, `اتدمج ${customers.length} عميل في عميل واحد`)
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-3xl"
+      title={`دمج ${customers.length} عميل في عميل واحد`}
+      footer={
+        <>
+          <Button onClick={onClose}>تراجع</Button>
+          <Button variant="primary" icon={<Combine className="size-4" />} loading={busy} onClick={go}>
+            ادمجهم
+          </Button>
+        </>
+      }
+    >
+      <p className="mb-3 text-sm text-ink-600">اختار العميل اللي هيفضل. {MERGE_NOTE}</p>
+      <MergeChoice customers={customers} keep={keep} onKeep={setKeep} />
+    </Modal>
+  )
+}
+
+function DuplicatesModal({ onClose }: { onClose: () => void }) {
+  const groups = useAsync(() => api<CustomerDuplicateGroup[]>('customers.duplicates'), [])
+  const [keep, setKeep] = useState<Record<string, number>>({})
+  const [doing, setDoing] = useState<string | 'all' | null>(null)
+  const { run } = useAction()
+  const list = groups.data ?? []
+  const keepOf = (g: CustomerDuplicateGroup) => keep[g.name] ?? defaultKeep(g.customers)
+  const mergeOne = (g: CustomerDuplicateGroup) => api('customers.merge', { keepId: keepOf(g), ids: g.customers.map((c) => c.id) })
+  const one = async (g: CustomerDuplicateGroup) => {
+    setDoing(g.name)
+    await run(async () => {
+      await mergeOne(g)
+      notifyChanged()
+    }, `اتدمج «${g.name}»`)
+    setDoing(null)
+  }
+  const all = async () => {
+    setDoing('all')
+    await run(async () => {
+      let n = 0
+      try {
+        for (const g of list) {
+          await mergeOne(g)
+          n++
+        }
+      } finally {
+        if (n) notifyChanged()
+      }
+    }, `اتدمجت ${list.length} مجموعة`)
+    setDoing(null)
+  }
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-4xl"
+      title="العملاء المكررين (نفس الاسم)"
+      footer={
+        <>
+          <Button onClick={onClose}>قفل</Button>
+          {list.length > 1 && (
+            <Button variant="primary" icon={<Combine className="size-4" />} loading={doing === 'all'} disabled={!!doing} onClick={all}>
+              ادمج الكل ({list.length})
+            </Button>
+          )}
+        </>
+      }
+    >
+      {!groups.data ? (
+        <Loading />
+      ) : !list.length ? (
+        <Empty>مفيش عملاء مكررين بنفس الاسم</Empty>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-ink-600">
+            دول عملاء ليهم نفس الاسم. راجع كل مجموعة، واختار العميل اللي هيفضل (اختارنالك اللي عليه طلبات)، ولو اتنين بنفس الاسم وهما شخصين مختلفين ما تدمجهمش. {MERGE_NOTE}
+          </p>
+          <div className="space-y-4">
+            {list.map((g) => (
+              <div key={g.name} className="rounded-lg border border-ink-200 p-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <b>{g.name}</b>
+                  <span className="text-sm text-ink-500">({g.customers.length} مرات)</span>
+                  <div className="flex-1" />
+                  <Button size="sm" icon={<Combine className="size-4" />} loading={doing === g.name} disabled={!!doing} onClick={() => one(g)}>
+                    ادمجهم
+                  </Button>
+                </div>
+                <MergeChoice customers={g.customers} keep={keepOf(g)} onKeep={(id) => setKeep((k) => ({ ...k, [g.name]: id }))} />
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </Modal>
+  )
+}
+
 // ---------------------------------------------------------------- detail
-function CustomerDetail({ id, onClose, onEdit }: { id: number; onClose: () => void; onEdit: (c: Customer) => void }) {
+function CustomerDetail({ id, onClose, onEdit, onNewOrder, onRemove }: { id: number; onClose: () => void; onEdit: (c: Customer) => void; onNewOrder: (c: Customer) => void; onRemove: (c: Customer) => void }) {
   const { data: c } = useAsync(() => api<Customer>('customers.get', id), [id])
   const orders = useAsync(() => api<Paged<TailoringOrder>>('tailoring.list', { customerId: id, page: 1, pageSize: 200 }), [id])
   const [order, setOrder] = useState<number | null>(null)
@@ -121,6 +418,12 @@ function CustomerDetail({ id, onClose, onEdit }: { id: number; onClose: () => vo
         </Button>
         <Button icon={<Pencil className="size-4" />} onClick={() => (onClose(), onEdit(c))}>
           تعديل البيانات
+        </Button>
+        <Button variant="brand" icon={<Scissors className="size-4" />} onClick={() => (onClose(), onNewOrder(c))}>
+          طلب تفصيل جديد
+        </Button>
+        <Button variant="danger" icon={<Trash2 className="size-4" />} onClick={() => onRemove(c)}>
+          مسح العميل
         </Button>
       </div>
 
@@ -241,7 +544,18 @@ function Section({ step, title, children }: { step: number; title: string; child
   )
 }
 
-export function CustomerForm({ customer, onClose, onSaved }: { customer?: Customer; onClose: () => void; onSaved: (id: number) => void }) {
+export function CustomerForm({
+  customer,
+  onClose,
+  onSaved,
+  onSavedWithOrder
+}: {
+  customer?: Customer
+  onClose: () => void
+  onSaved: (id: number) => void
+  /** when given, a second button saves the customer and opens a new tailoring order for them */
+  onSavedWithOrder?: (c: Lookup) => void
+}) {
   const [v, setV] = useState({
     name: customer?.name ?? '',
     phone: customer?.phone ?? '',
@@ -258,7 +572,7 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
   const { busy, run } = useAction()
   const phoneOk = useMemo(() => !v.phone.trim() || /^\+?[\d\s-]{6,20}$/.test(v.phone.trim()), [v.phone])
 
-  const save = () => {
+  const save = (withOrder = false) => {
     const e: Record<string, string> = {}
     if (!v.name.trim()) e.name = 'اكتب اسم العميل'
     if (!phoneOk) e.phone = 'رقم الموبايل لازم يكون أرقام بس'
@@ -279,7 +593,8 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
       })
       notifyChanged()
       onClose()
-      onSaved(r.id)
+      if (withOrder && onSavedWithOrder) onSavedWithOrder({ id: r.id, name: v.name.trim(), phone: v.phone.trim() || null })
+      else onSaved(r.id)
     }, customer ? 'تم حفظ بيانات العميل' : 'تمت إضافة العميل')
   }
 
@@ -292,9 +607,14 @@ export function CustomerForm({ customer, onClose, onSaved }: { customer?: Custom
       footer={
         <>
           <Button onClick={onClose}>إلغاء</Button>
-          <Button variant="brand" loading={busy} onClick={save}>
+          <Button variant={onSavedWithOrder ? 'secondary' : 'brand'} loading={busy} onClick={() => save()}>
             {customer ? 'حفظ التعديلات' : 'حفظ العميل'}
           </Button>
+          {onSavedWithOrder && (
+            <Button variant="brand" icon={<Scissors className="size-4" />} loading={busy} onClick={() => save(true)}>
+              {customer ? 'حفظ وعمل طلب تفصيل' : 'حفظ العميل وعمل طلب تفصيل'}
+            </Button>
+          )}
         </>
       }
     >

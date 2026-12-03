@@ -407,9 +407,9 @@ function CustomerPicker({ value, onPick, onClear }: { value: Lookup | null; onPi
   )
 }
 
-function ItemsOrderForm({ order, onClose, onSaved }: { order?: TailoringOrder; onClose: () => void; onSaved: (id: number) => void }) {
+export function ItemsOrderForm({ order, customer, onClose, onSaved }: { order?: TailoringOrder; customer?: Lookup; onClose: () => void; onSaved: (id: number) => void }) {
   const fabrics = useAsync(() => api<Fabric[]>('fabrics.list', {}), [])
-  const [picked, setPicked] = useState<Lookup | null>(order?.customer_id ? { id: order.customer_id, name: order.customer_name ?? '', phone: order.customer_phone } : null)
+  const [picked, setPicked] = useState<Lookup | null>(order?.customer_id ? { id: order.customer_id, name: order.customer_name ?? '', phone: order.customer_phone } : (customer ?? null))
   const [v, setV] = useState({
     customerName: '',
     customerPhone: '',

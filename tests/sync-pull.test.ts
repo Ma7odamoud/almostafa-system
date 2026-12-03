@@ -132,7 +132,7 @@ describe('a shop sale after the cloud sold the same fabric', () => {
     const f = await cloud.inventory.get(linen)
     await cloud.sales.create({ date: D, lines: [{ fabricId: linen, qty: f.stock_qty - f.reserved_qty - m(1), unitPrice: egp(150) }] })
     online = false
-    const big = await op('sales.create', { date: D, customerName: 'زبون المحل', lines: [{ fabricId: linen, qty: m(3), unitPrice: egp(150) }] })
+    const big = await op('sales.create', { date: D, customerName: 'زبون جديد في المحل', lines: [{ fabricId: linen, qty: m(3), unitPrice: egp(150) }] })
     online = true
     const r = await engine.sendNow()
     expect(r).toMatchObject({ sent: 1, notices: 1, conflicts: 0 })

@@ -259,12 +259,16 @@ function op(kind: OpKind): Handler {
  * A permanent delete is not a movement that can be added up later: on the shop computer it is only
  * allowed while the cloud is reachable and everything before it was sent, and it is sent right away.
  */
-const PERMANENT_DELETES = new Set<OpKind>(['fabrics.remove', 'types.remove'])
+const PERMANENT_DELETES = new Set<OpKind>(['fabrics.remove', 'types.remove', 'customers.remove', 'customers.merge'])
 async function deleteOnline(s: Services, kind: OpKind, a: unknown): Promise<unknown> {
   const before = await sync.sendNow().catch((e: Error) => ({ stoppedReason: e.message }) as { stoppedReason: string | null })
   const st = await sync.status()
   if (before.stoppedReason || st.pending > 0)
-    throw new Error('المسح النهائي محتاج النت شغال وكل العمليات اللي قبله وصلت السحابة. جرب تاني لما النت يرجع، أو أرشف الصنف بدل المسح.')
+    throw new Error(
+      kind === 'customers.remove' || kind === 'customers.merge'
+        ? 'مسح ودمج العملاء محتاج النت شغال وكل العمليات اللي قبله وصلت السحابة. جرب تاني لما النت يرجع.'
+        : 'المسح النهائي محتاج النت شغال وكل العمليات اللي قبله وصلت السحابة. جرب تاني لما النت يرجع، أو أرشف الصنف بدل المسح.'
+    )
   const r = await recordOp(s, kind, a, 'SHOP', app.getVersion())
   await sync.sendNow().catch(() => undefined)
   return r
@@ -405,6 +409,9 @@ const handlers: Record<string, Handler> = {
     typeof a === 'object' && a !== null ? need().customers.list(a) : need().customers.lookup(a),
   'customers.get': (id: number) => need().customers.get(id),
   'customers.save': op('customers.save'),
+  'customers.remove': op('customers.remove'),
+  'customers.merge': op('customers.merge'),
+  'customers.duplicates': () => need().customers.duplicates(),
   /** measurement slip: paper (print dialog) or a picture saved where the user chooses */
   'customers.print': async (a: { id: number; as?: 'paper' | 'image'; scope?: 'both' | 'jacket' | 'trouser' }) => {
     const s = need()
@@ -547,7 +554,7 @@ const handlers: Record<string, Handler> = {
   'cloud.restore': (a: { id: string; name: string }) => getCloud().restore(a.id, a.name)
 }
 
-const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
+const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|duplicates|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
 
 /**
  * Home computer (cloud mode), phase 1: the cloud is a copy of the shop, replaced at each upload from the shop,
