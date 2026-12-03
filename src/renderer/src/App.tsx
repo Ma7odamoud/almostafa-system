@@ -139,7 +139,7 @@ export function App() {
         )}
         <div className="mx-auto max-w-[1500px] px-7 py-6">
           <Routes>
-            <Route path="/" element={<Dashboard />} />
+            <Route path="/" element={<Dashboard weekStart={s.weekStart} />} />
             <Route path="/inventory" element={<Inventory />} />
             <Route path="/sales" element={<Sales />} />
             <Route path="/tailoring" element={<Tailoring />} />

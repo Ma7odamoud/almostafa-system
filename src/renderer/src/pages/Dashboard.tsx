@@ -1,37 +1,93 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Banknote, Boxes, Layers, Scissors, ShoppingBag, TrendingUp, Wallet } from 'lucide-react'
-import type { Dashboard as DashboardData } from '@shared/types'
+import type { Dashboard as DashboardData, FinancialSummary, Paged, SeriesPoint, TransactionRow } from '@shared/types'
 import { formatEGP, formatMeters } from '@shared/money'
-import { formatDateAr, today } from '@shared/dates'
+import { addDays, formatDateAr, today, type DateRange, type PeriodKind } from '@shared/dates'
 import { api, useAsync } from '../lib/api'
 import { STATUS_LABEL, STATUS_TONE, TX_TYPE_LABEL, TX_TYPE_TONE } from '../lib/labels'
-import { Badge, Card, Empty, ErrorBox, Loading, Meters, Money, PageHeader, Stat } from '../components/ui'
+import { Badge, Button, Card, Empty, ErrorBox, Loading, Meters, Money, PageHeader, Stat, Tabs, cx } from '../components/ui'
 import { FinanceChart } from '../components/Chart'
+import { PERIOD_TABS, PeriodInputs, autoBucket, resolvePeriod } from '../components/Period'
 
-export function Dashboard() {
+export function Dashboard({ weekStart }: { weekStart: number }) {
+  const now = today()
+  const [kind, setKind] = useState<PeriodKind>('day')
+  // null = follow today, so a screen left open past midnight moves to the new day
+  const [picked, setPicked] = useState<string | null>(null)
+  const [custom, setCustom] = useState<DateRange>({ from: addDays(now, -29), to: now })
+  const anchor = picked ?? now
+  const range = resolvePeriod(kind, anchor, custom, weekStart)
+  const valid = !!range.from && !!range.to && range.from <= range.to
+  const isToday = kind === 'day' && anchor === now
+  const q = valid ? range : { from: now, to: now }
+  // one day alone makes no chart: show the 30 days ending on it
+  const chartRange = kind === 'day' ? { from: addDays(q.to, -29), to: q.to } : q
+  const bucket = autoBucket(chartRange)
+  const period = useAsync(
+    async () => {
+      const [summary, series, tx] = await Promise.all([
+        api<FinancialSummary>('reports.summary', q),
+        api<SeriesPoint[]>('reports.series', { ...chartRange, bucket }),
+        // today's view keeps the latest transactions whatever their date
+        api<Paged<TransactionRow>>('reports.transactions', { ...(isToday ? {} : q), page: 1, pageSize: 8 })
+      ])
+      return { summary, series, bucket, recent: tx.rows }
+    },
+    [q.from, q.to, chartRange.from, bucket, isToday]
+  )
   const { data, error, loading } = useAsync(() => api<DashboardData>('dashboard.get'), [])
   if (error) return <ErrorBox>{error}</ErrorBox>
   if (loading && !data) return <Loading />
   if (!data) return null
-  const t = data.today
+  const p = period.data
+  const t = p?.summary
+  const span = isToday ? 'اليوم' : 'الفترة'
+  const rangeText = range.from === range.to ? formatDateAr(range.from, true) : `${formatDateAr(range.from)} — ${formatDateAr(range.to)}`
+  const dim = cx('transition-opacity', period.loading && 'opacity-50')
+  const problem = !valid ? 'اختار تاريخ بداية ونهاية صحيحين، والبداية قبل النهاية' : period.error
   const m = data.month
   return (
     <>
-      <PageHeader title="لوحة التحكم" subtitle={`ملخص اليوم — ${formatDateAr(today(), true)}`} />
+      <PageHeader title="لوحة التحكم" subtitle={`ملخص ${span} — ${rangeText}`} />
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5">
-        <Stat label="إيرادات اليوم" value={formatEGP(t.totalRevenue)} icon={<Banknote className="size-4" />} sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`} />
-        <Stat label="ربح بيع القماش" value={formatEGP(t.salesProfit)} tone="navy" icon={<ShoppingBag className="size-4" />} sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`} />
-        <Stat label="ربح التفصيل" value={formatEGP(t.tailoringProfit)} tone="brand" icon={<Scissors className="size-4" />} sub={`${t.tailoringCount} بدلة مكتملة`} />
-        <Stat label="مصروفات اليوم" value={formatEGP(t.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${t.expensesCount} مصروف`} />
-        <Stat
-          label="صافي ربح اليوم"
-          value={formatEGP(t.netProfit)}
-          tone={t.netProfit >= 0 ? 'good' : 'bad'}
-          icon={<TrendingUp className="size-4" />}
-          sub={t.inventoryAdjustments ? `يشمل تسويات جرد ${formatEGP(t.inventoryAdjustments)}` : 'قماش + تفصيل − مصروفات'}
-        />
-      </div>
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <Tabs value={kind} onChange={setKind} items={PERIOD_TABS} />
+          <PeriodInputs kind={kind} anchor={anchor} setAnchor={(v) => setPicked(v === now ? null : v)} custom={custom} setCustom={setCustom} />
+          <span className="text-sm text-ink-500">{rangeText}</span>
+          {!isToday && (
+            <Button
+              onClick={() => {
+                setKind('day')
+                setPicked(null)
+              }}
+            >
+              رجوع لليوم
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      {problem ? (
+        <ErrorBox>{problem}</ErrorBox>
+      ) : !t ? (
+        <Loading />
+      ) : (
+        <div className={cx('grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5', dim)}>
+          <Stat label={`إيرادات ${span}`} value={formatEGP(t.totalRevenue)} icon={<Banknote className="size-4" />} sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`} />
+          <Stat label="ربح بيع القماش" value={formatEGP(t.salesProfit)} tone="navy" icon={<ShoppingBag className="size-4" />} sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`} />
+          <Stat label="ربح التفصيل" value={formatEGP(t.tailoringProfit)} tone="brand" icon={<Scissors className="size-4" />} sub={`${t.tailoringCount} بدلة مكتملة`} />
+          <Stat label={`مصروفات ${span}`} value={formatEGP(t.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${t.expensesCount} مصروف`} />
+          <Stat
+            label={`صافي ربح ${span}`}
+            value={formatEGP(t.netProfit)}
+            tone={t.netProfit >= 0 ? 'good' : 'bad'}
+            icon={<TrendingUp className="size-4" />}
+            sub={t.inventoryAdjustments ? `يشمل تسويات جرد ${formatEGP(t.inventoryAdjustments)}` : 'قماش + تفصيل − مصروفات'}
+          />
+        </div>
+      )}
 
       <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5">
         <Stat label="قيمة مخزون القماش (بالتكلفة)" value={formatEGP(data.inventory.totalValue)} icon={<Boxes className="size-4" />} sub={`${data.inventory.fabricCount} صنف`} />
@@ -41,14 +97,14 @@ export function Dashboard() {
           icon={<Layers className="size-4" />}
           sub={data.inventory.reservedQty ? `منها ${formatMeters(data.inventory.reservedQty)} محجوزة للتفصيل` : 'لا توجد كميات محجوزة'}
         />
-        <Stat label="إيرادات الشهر" value={formatEGP(m.totalRevenue)} sub={`من ${formatDateAr(m.from)}`} />
-        <Stat label="مصروفات الشهر" value={formatEGP(m.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`} />
-        <Stat label="صافي ربح الشهر" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} icon={<TrendingUp className="size-4" />} sub="إيرادات الشهر − التكاليف − المصروفات" />
+        <Stat label="إيرادات الشهر الحالي" value={formatEGP(m.totalRevenue)} sub={`من ${formatDateAr(m.from)}`} />
+        <Stat label="مصروفات الشهر الحالي" value={formatEGP(m.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`} />
+        <Stat label="صافي ربح الشهر الحالي" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} icon={<TrendingUp className="size-4" />} sub="إيرادات الشهر − التكاليف − المصروفات" />
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card title="آخر 30 يوم" className="xl:col-span-2">
-          <FinanceChart data={data.last30} bucket="day" />
+        <Card title={isToday ? 'آخر 30 يوم' : kind === 'day' ? `30 يوم حتى ${formatDateAr(range.to)}` : 'الإيرادات والأرباح خلال الفترة'} className="xl:col-span-2">
+          {problem ? <Empty>—</Empty> : p ? <div className={dim}><FinanceChart data={p.series} bucket={p.bucket} /></div> : <Loading />}
         </Card>
         <Card
           title={
@@ -82,9 +138,13 @@ export function Dashboard() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card title="آخر المعاملات" className="xl:col-span-2" pad={false} actions={<Link to="/transactions" className="text-xs font-semibold text-navy-600 hover:underline">السجل الكامل</Link>}>
-          {data.recent.length === 0 ? (
-            <Empty>لم تسجل أي معاملات بعد</Empty>
+        <Card title={isToday ? 'آخر المعاملات' : 'آخر معاملات الفترة'} className="xl:col-span-2" pad={false} actions={<Link to="/transactions" className="text-xs font-semibold text-navy-600 hover:underline">السجل الكامل</Link>}>
+          {problem ? (
+            <Empty>—</Empty>
+          ) : !p ? (
+            <Loading />
+          ) : p.recent.length === 0 ? (
+            <Empty>{isToday ? 'لم تسجل أي معاملات بعد' : 'لا توجد معاملات في الفترة'}</Empty>
           ) : (
             <table className="tbl">
               <thead>
@@ -97,7 +157,7 @@ export function Dashboard() {
                 </tr>
               </thead>
               <tbody>
-                {data.recent.map((r) => (
+                {p.recent.map((r) => (
                   <tr key={`${r.type}-${r.id}`}>
                     <td className="num text-ink-500">{r.business_date}</td>
                     <td>

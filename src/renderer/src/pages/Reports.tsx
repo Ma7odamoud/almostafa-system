@@ -2,31 +2,17 @@ import { useMemo, useState } from 'react'
 import { FileDown, FileSpreadsheet, GitCompare } from 'lucide-react'
 import type { CategoryTotal, FabricPerformance, FinancialSummary, Lookup, Paged, SeriesPoint, TailoringPerformance, TransactionRow } from '@shared/types'
 import { formatEGP, formatMeters, percent } from '@shared/money'
-import { addDays, formatDateAr, periodRange, today, type DateRange } from '@shared/dates'
+import { addDays, formatDateAr, today, type DateRange, type PeriodKind } from '@shared/dates'
 import { api, useAsync } from '../lib/api'
 import { TX_TYPE_LABEL, TX_TYPE_TONE } from '../lib/labels'
-import { Badge, Button, Card, Empty, ErrorBox, Input, Loading, Meters, Money, PageHeader, Pagination, Select, Stat, Tabs, cx, useAction } from '../components/ui'
+import { Badge, Button, Card, Empty, ErrorBox, Loading, Meters, Money, PageHeader, Pagination, Select, Stat, Tabs, cx, useAction } from '../components/ui'
 import { DonutChart, FinanceChart } from '../components/Chart'
+import { PERIOD_TABS, PeriodInputs, autoBucket, resolvePeriod, type Bucket } from '../components/Period'
 
-type Kind = 'day' | 'week' | 'month' | 'year' | 'custom'
-type Bucket = 'day' | 'week' | 'month' | 'year'
-
-function resolve(kind: Kind, anchor: string, custom: DateRange, weekStart: number): DateRange {
-  return kind === 'custom' ? custom : periodRange(kind, anchor, weekStart)
-}
-
-function autoBucket(r: DateRange): Bucket {
-  const days = (new Date(r.to).getTime() - new Date(r.from).getTime()) / 86400000 + 1
-  if (days <= 62) return 'day'
-  if (days <= 200) return 'week'
-  if (days <= 1100) return 'month'
-  return 'year'
-}
-
-const TITLES: Record<Kind, string> = { day: 'التقرير اليومي', week: 'التقرير الأسبوعي', month: 'التقرير الشهري', year: 'التقرير السنوي', custom: 'تقرير فترة مخصصة' }
+const TITLES: Record<PeriodKind, string> = { day: 'التقرير اليومي', week: 'التقرير الأسبوعي', month: 'التقرير الشهري', year: 'التقرير السنوي', custom: 'تقرير فترة مخصصة' }
 
 export function Reports({ weekStart }: { weekStart: number }) {
-  const [kind, setKind] = useState<Kind>('month')
+  const [kind, setKind] = useState<PeriodKind>('month')
   const [anchor, setAnchor] = useState(today())
   const [custom, setCustom] = useState<DateRange>({ from: addDays(today(), -29), to: today() })
   const [compare, setCompare] = useState(false)
@@ -36,8 +22,8 @@ export function Reports({ weekStart }: { weekStart: number }) {
     return d.toISOString().slice(0, 10)
   })
   const [customB, setCustomB] = useState<DateRange>({ from: addDays(today(), -59), to: addDays(today(), -30) })
-  const range = useMemo(() => resolve(kind, anchor, custom, weekStart), [kind, anchor, custom, weekStart])
-  const rangeB = useMemo(() => resolve(kind, anchorB, customB, weekStart), [kind, anchorB, customB, weekStart])
+  const range = useMemo(() => resolvePeriod(kind, anchor, custom, weekStart), [kind, anchor, custom, weekStart])
+  const rangeB = useMemo(() => resolvePeriod(kind, anchorB, customB, weekStart), [kind, anchorB, customB, weekStart])
   const bucket = autoBucket(range)
   const valid = range.from <= range.to
 
@@ -57,17 +43,7 @@ export function Reports({ weekStart }: { weekStart: number }) {
       />
       <Card className="mb-5">
         <div className="flex flex-wrap items-center gap-3">
-          <Tabs
-            value={kind}
-            onChange={setKind}
-            items={[
-              { value: 'day', label: 'يومي' },
-              { value: 'week', label: 'أسبوعي' },
-              { value: 'month', label: 'شهري' },
-              { value: 'year', label: 'سنوي' },
-              { value: 'custom', label: 'فترة مخصصة' }
-            ]}
-          />
+          <Tabs value={kind} onChange={setKind} items={PERIOD_TABS} />
           <PeriodInputs kind={kind} anchor={anchor} setAnchor={setAnchor} custom={custom} setCustom={setCustom} />
           <span className="text-sm text-ink-500">
             {formatDateAr(range.from)} — {formatDateAr(range.to)}
@@ -86,24 +62,6 @@ export function Reports({ weekStart }: { weekStart: number }) {
       {!valid ? <ErrorBox>تاريخ البداية بعد تاريخ النهاية</ErrorBox> : compare ? <Comparison a={range} b={rangeB} /> : <PeriodReport range={range} bucket={bucket} />}
     </>
   )
-}
-
-function PeriodInputs({ kind, anchor, setAnchor, custom, setCustom }: { kind: Kind; anchor: string; setAnchor: (v: string) => void; custom: DateRange; setCustom: (r: DateRange) => void }) {
-  if (kind === 'custom')
-    return (
-      <div className="flex items-center gap-2">
-        <span className="text-sm text-ink-500">من</span>
-        <Input type="date" className="w-40" value={custom.from} onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
-        <span className="text-sm text-ink-500">إلى</span>
-        <Input type="date" className="w-40" value={custom.to} onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
-      </div>
-    )
-  if (kind === 'month') return <Input type="month" className="w-44" value={anchor.slice(0, 7)} onChange={(e) => e.target.value && setAnchor(`${e.target.value}-01`)} />
-  if (kind === 'year')
-    return (
-      <Input type="number" className="w-28" min={2000} max={2100} value={anchor.slice(0, 4)} onChange={(e) => e.target.value.length === 4 && setAnchor(`${e.target.value}-01-01`)} />
-    )
-  return <Input type="date" className="w-44" value={anchor} onChange={(e) => e.target.value && setAnchor(e.target.value)} />
 }
 
 function ExportButtons({ range, bucket, title, disabled }: { range: DateRange; bucket: Bucket; title: string; disabled?: boolean }) {
