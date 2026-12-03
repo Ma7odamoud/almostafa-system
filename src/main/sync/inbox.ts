@@ -11,12 +11,14 @@
  *  - customer.save   { appId, name, phone, notes, measurements, jacketNotes, trouserNotes, jacketTailor, trouserTailor, shirtTailor, sysId? }
  *  - order.create    { customer: {...same as customer.save}, orderDate, dueDate, notes, deposit, items: [{ itemType, fabricSource, fabricId, fabricName, meters, price, tailorFee, notes }] }
  *  - order.payment   { orderMsgId, amount, date, note }
+ *  - customer.delete { appId, sysId? }   (a customer with invoices or orders is kept, and the app is told why)
  */
 import { today } from '@shared/dates'
 import { measurementsText, parseMeasurements } from '@shared/measurements'
 import { ZodError } from 'zod'
 import { AppError, type Queryable } from '../db/sqlserver'
 import type { Services } from '../services'
+import { NAME_KEY_SQL, nameKey } from '../services/common'
 import { recordOp, type OpKind } from './ops'
 
 export interface InboxMessage {
@@ -129,6 +131,7 @@ export async function applyMessage(s: Services, m: InboxMessage, record: Recorde
   if (m.kind === 'customer.save') return saveCustomer(s, p, record)
   if (m.kind === 'order.create') return createOrder(s, m.msgId, p, record)
   if (m.kind === 'order.payment') return addPayment(s, m.msgId, p, record)
+  if (m.kind === 'customer.delete') return deleteCustomer(s, p, record)
   throw new AppError(`نوع رسالة غير معروف: ${m.kind}`)
 }
 
@@ -144,6 +147,13 @@ async function findCustomer(q: Queryable, c: Rec): Promise<number | null> {
   const phone = str(c.phone)
   if (phone) {
     const r = await q.one<{ id: number }>('SELECT TOP 1 id FROM dbo.customers WHERE phone = @p AND app_id IS NULL ORDER BY id', { p: phone })
+    if (r) return r.id
+  }
+  // the same name (spaces ignored) is the same customer: an order typed in the system by name, then the
+  // customer arrives from the app, must not become two customers
+  const key = nameKey(str(c.name) ?? '')
+  if (key) {
+    const r = await q.one<{ id: number }>(`SELECT TOP 1 id FROM dbo.customers WHERE ${NAME_KEY_SQL('name')} = @k AND app_id IS NULL ORDER BY id`, { k: key })
     if (r) return r.id
   }
   return null
@@ -174,6 +184,25 @@ async function saveCustomer(s: Services, c: Rec, record: Recorder): Promise<{ cu
   const r = (await record('customers.save', payload)) as { id: number }
   const row = await s.db.one<{ uid: string }>('SELECT CONVERT(VARCHAR(36), uid) AS uid FROM dbo.customers WHERE id = @id', { id: r.id })
   return { customerId: r.id, uid: (row?.uid ?? '').toLowerCase() }
+}
+
+/** The app deleted a customer: the same customer goes from the system too (never one found by phone only). */
+async function deleteCustomer(s: Services, c: Rec, record: Recorder): Promise<{ deleted: boolean; customerId: number | null }> {
+  let id: number | null = null
+  const sysId = Number(c.sysId)
+  if (Number.isSafeInteger(sysId) && sysId > 0 && (await s.db.one('SELECT 1 AS x FROM dbo.customers WHERE id = @id', { id: sysId }))) id = sysId
+  const appId = Number(c.appId)
+  if (!id && Number.isSafeInteger(appId) && appId > 0) id = (await s.db.one<{ id: number }>('SELECT id FROM dbo.customers WHERE app_id = @a', { a: appId }))?.id ?? null
+  if (!id) return { deleted: false, customerId: null } // already gone
+  const used = await s.db.one<{ orders: number; sales: number }>(
+    `SELECT (SELECT COUNT(*) FROM dbo.tailoring_orders WHERE customer_id = @id) AS orders,
+            (SELECT COUNT(*) FROM dbo.sales WHERE customer_id = @id) AS sales`,
+    { id }
+  )
+  if (used && (used.orders || used.sales)) throw new AppError('العميل ده اتمسح من البرنامج بس، وفضل في السيستم لأن عليه طلبات تفصيل أو فواتير')
+  const r = (await record('customers.remove', { ids: [id] })) as { kept: { reason: string }[] }
+  if (r.kept.length) throw new AppError(`العميل ده اتمسح من البرنامج بس، وفضل في السيستم لأن ${r.kept[0].reason}`)
+  return { deleted: true, customerId: id }
 }
 
 async function orderResult(s: Services, orderId: number, customerId: number | null) {

@@ -216,3 +216,115 @@ describe('an order from the app with several items', () => {
     expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
   })
 })
+
+describe('deleting customers (duplicates)', () => {
+  it('several customers go at once from the shop and the cloud; one with orders stays', async () => {
+    const a = (await recordOp(shop, 'customers.save', { name: 'مكرر ١', phone: '01550000001' }, 'SHOP', '0.1.0')) as { id: number }
+    const b = (await recordOp(shop, 'customers.save', { name: 'مكرر ٢', phone: '01550000001' }, 'SHOP', '0.1.0')) as { id: number }
+    const withOrders = (await shop.customers.list({ search: 'محمود' })).rows[0]
+    await engine.sendNow()
+    const r = (await recordOp(shop, 'customers.remove', { ids: [a.id, b.id, withOrders.id] }, 'SHOP', '0.1.0')) as { deleted: number[]; kept: { id: number; reason: string }[] }
+    expect(r.deleted.sort()).toEqual([a.id, b.id].sort())
+    expect(r.kept).toHaveLength(1)
+    expect(r.kept[0]).toMatchObject({ id: withOrders.id })
+    expect(r.kept[0].reason).toContain('طلب تفصيل')
+    await engine.sendNow()
+    expect(await cloud.db.one('SELECT id FROM dbo.customers WHERE id IN (@a, @b)', { a: a.id, b: b.id })).toBeFalsy()
+    // the app reads deleted customers from the cloud's deleted list
+    const gone = await cloud.db.query<{ row_id: number }>(`SELECT row_id FROM dbo.sync_deletes WHERE tbl = 'customers'`)
+    expect(gone.map((g) => Number(g.row_id))).toEqual(expect.arrayContaining([a.id, b.id]))
+    expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
+  })
+
+  it('a customer deleted in the app goes from the system; one with orders is refused with the reason', async () => {
+    const appId = 1733000000000999
+    const saveId = await send('customer.save', { ...customer, appId, name: 'من الموبايل', phone: '01660000001' })
+    await engine.sendNow()
+    const sysId = (await answer(saveId)).result.customerId
+    expect(sysId).toBeGreaterThan(0)
+    const del = await send('customer.delete', { appId, sysId })
+    await engine.sendNow()
+    const a1 = await answer(del)
+    expect(a1.state).toBe('DONE')
+    expect(a1.result.deleted).toBe(true)
+    expect(await shop.db.one('SELECT id FROM dbo.customers WHERE app_id = @a', { a: appId })).toBeFalsy()
+    // sent again: nothing left to delete, still fine
+    const again = await send('customer.delete', { appId })
+    await engine.sendNow()
+    expect((await answer(again)).state).toBe('DONE')
+
+    const del2 = await send('customer.delete', { appId: customer.appId })
+    await engine.sendNow()
+    const a2 = await answer(del2)
+    expect(a2.state).toBe('REJECTED')
+    expect(a2.error).toContain('فضل في السيستم')
+    expect(await shop.db.one('SELECT id FROM dbo.customers WHERE app_id = @a', { a: customer.appId })).toBeTruthy()
+    expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
+  })
+})
+
+describe('no customer twice with the same name', () => {
+  it('an order typed in the system by name, then the same customer from the app: ONE customer with the order and the measurements', async () => {
+    const o = (await recordOp(
+      shop,
+      'tailoring.save',
+      { customerName: 'سيف علي خان', fabricSource: 'CUSTOMER', suitPrice: egp(1000), tailorFee: egp(300), orderDate: '2026-12-02' },
+      'SHOP',
+      '0.1.0'
+    )) as { id: number }
+    const appId = 1733000000000555
+    const id = await send('customer.save', { ...customer, appId, name: 'سيف علي  خان', phone: '', measurements: { chest: '110', waist: '98' } })
+    await engine.sendNow()
+    const keepId = (await shop.tailoring.get(o.id)).customer_id!
+    expect((await answer(id)).result.customerId).toBe(keepId)
+    const c = await shop.customers.get(keepId)
+    expect(c.app_id).toBe(appId)
+    expect(JSON.parse(c.measurements!)).toEqual({ chest: '110', waist: '98' })
+    expect((await shop.customers.list({ search: 'سيف' })).total).toBe(1)
+    expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
+  })
+
+  it('a system screen cannot add a second customer with the same name (spaces ignored)', async () => {
+    await expect(recordOp(shop, 'customers.save', { name: 'سيف  علي خان', phone: '01700000001' }, 'SHOP', '0.1.0')).rejects.toThrow('فيه عميل متسجل بالاسم ده')
+    const other = (await recordOp(shop, 'customers.save', { name: 'سيف علي خان الصغير' }, 'SHOP', '0.1.0')) as { id: number }
+    await expect(recordOp(shop, 'customers.save', { id: other.id, name: 'سيف علي خان' }, 'SHOP', '0.1.0')).rejects.toThrow('فيه عميل متسجل بالاسم ده')
+    // editing a customer without changing the name is fine
+    await recordOp(shop, 'customers.save', { id: other.id, name: 'سيف علي خان الصغير', phone: '01700000002' }, 'SHOP', '0.1.0')
+    await engine.sendNow()
+  })
+})
+
+describe('merging old duplicates', () => {
+  it('finds them by name, moves the orders, keeps the measurements and the app number; the app saving again does not duplicate', async () => {
+    // duplicates made by an older version (before the same-name rule)
+    const o = (await recordOp(
+      shop,
+      'tailoring.save',
+      { customerName: 'خديجة جوبا', fabricSource: 'CUSTOMER', suitPrice: egp(1000), tailorFee: egp(300), orderDate: '2026-12-02' },
+      'SHOP',
+      '0.1.0'
+    )) as { id: number }
+    const appId = 1733000000000777
+    const fromApp = { ...customer, appId, name: 'خديجة جوبا', phone: '', measurements: { chest: '96', waist: '80' } }
+    await recordOp(shop, 'customers.save', { name: fromApp.name, appId, measurements: fromApp.measurements }, 'SHOP', '0.1.0')
+    await engine.sendNow()
+    const groups = await shop.customers.duplicates()
+    const g = groups.find((x) => x.customers.some((c) => c.app_id === appId))!
+    expect(g.customers).toHaveLength(2)
+    const keep = g.customers[0] // the one with the order comes first
+    expect(keep.orders).toBe(1)
+    const r = (await recordOp(shop, 'customers.merge', { keepId: keep.id, ids: g.customers.map((c) => c.id) }, 'SHOP', '0.1.0')) as { merged: number }
+    expect(r.merged).toBe(1)
+    const c = await shop.customers.get(keep.id)
+    expect(c.app_id).toBe(appId)
+    expect(JSON.parse(c.measurements!)).toEqual({ chest: '96', waist: '80' })
+    expect((await shop.tailoring.get(o.id)).customer_id).toBe(keep.id)
+    expect((await shop.customers.duplicates()).some((x) => x.customers.some((y) => y.id === keep.id))).toBe(false)
+    // the app edits its customer again: it lands on the merged one
+    await send('customer.save', { ...fromApp, measurements: { chest: '97', waist: '80' } })
+    await engine.sendNow()
+    expect(JSON.parse((await shop.customers.get(keep.id)).measurements!).chest).toBe('97')
+    expect((await shop.customers.list({ search: 'خديجة' })).total).toBe(1)
+    expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
+  })
+})

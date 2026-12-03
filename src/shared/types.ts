@@ -178,6 +178,18 @@ export interface TailoringItem {
 }
 
 /** A customer with measurements and the totals of the tailoring orders. */
+/** What a customer delete did: customers with invoices or tailoring orders are kept. */
+export interface CustomerRemoveResult {
+  deleted: number[]
+  kept: { id: number; name: string; reason: string }[]
+}
+
+/** Customers with the same name, suggested for merging. */
+export interface CustomerDuplicateGroup {
+  name: string
+  customers: Customer[]
+}
+
 export interface Customer {
   id: number
   name: string

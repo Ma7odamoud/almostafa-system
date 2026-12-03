@@ -104,6 +104,17 @@ export const CustomerInput = z.object({
 })
 export type CustomerInput = z.input<typeof CustomerInput>
 
+export const CustomerRemoveInput = z.object({
+  ids: z.array(z.number().int().positive()).min(1, 'اختار عميل واحد على الأقل').max(500, 'امسح ٥٠٠ عميل بالكتير مرة واحدة')
+})
+export type CustomerRemoveInput = z.input<typeof CustomerRemoveInput>
+
+export const CustomerMergeInput = z.object({
+  keepId: z.number().int().positive(),
+  ids: z.array(z.number().int().positive()).min(1).max(50)
+})
+export type CustomerMergeInput = z.input<typeof CustomerMergeInput>
+
 export const CustomerListInput = PageInput.extend({ search: optText(100) })
 export type CustomerListInput = z.input<typeof CustomerListInput>
 
