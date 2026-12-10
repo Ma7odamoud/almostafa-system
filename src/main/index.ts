@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { today } from '@shared/dates'
 import type { AppStatus } from '@shared/types'
@@ -60,7 +61,21 @@ async function exclusive<T>(label: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const log = (...a: unknown[]) => console.log('[almostafa]', ...a)
+/** Console + a small file in the app data folder (kept short: the previous part is kept once as .old). */
+const log = (...a: unknown[]) => {
+  console.log('[almostafa]', ...a)
+  try {
+    const f = join(app.getPath('userData'), 'main.log')
+    mkdirSync(dirname(f), { recursive: true })
+    if (existsSync(f) && statSync(f).size > 1_000_000) renameSync(f, f + '.old')
+    const line = a.map((x) => (x instanceof Error ? (x.stack ?? x.message) : typeof x === 'string' ? x : JSON.stringify(x))).join(' ')
+    appendFileSync(f, `${new Date().toISOString()} ${line}\n`)
+  } catch {
+    /* logging must never break the app */
+  }
+}
+process.on('uncaughtException', (e) => log('uncaught exception', e))
+process.on('unhandledRejection', (e) => log('unhandled rejection', e instanceof Error ? e : String(e)))
 
 let connecting: Promise<void> | null = null
 
@@ -592,6 +607,8 @@ ipcMain.handle('api', async (_e, method: string, arg: unknown) => {
     const refused = allowedInCloudMode(method)
     if (refused) return { ok: false, error: refused }
   }
+  const started = Date.now()
+  const slow = setTimeout(() => log(`still waiting for ${method} after 10s`), 10_000)
   try {
     const data = await h(arg)
     if (!READ_ONLY.test(method)) dirty = true
@@ -601,6 +618,10 @@ ipcMain.handle('api', async (_e, method: string, arg: unknown) => {
     const message = err.issues?.length ? err.issues.map((i) => i.message).join('، ') : err.message
     if (err.name !== 'AppError' && !err.issues) log(method, 'failed:', err.stack ?? err.message)
     return { ok: false, error: message }
+  } finally {
+    clearTimeout(slow)
+    const ms = Date.now() - started
+    if (ms > 5000) log(`${method} took ${(ms / 1000).toFixed(1)}s`)
   }
 })
 
@@ -616,14 +637,19 @@ function createWindow(): void {
     autoHideMenuBar: true,
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: false, contextIsolation: true, nodeIntegration: false }
   })
-  win.once('ready-to-show', () => {
+  const w = win
+  w.on('closed', () => {
+    if (win === w) win = null
+  })
+  w.once('ready-to-show', () => {
+    if (w.isDestroyed()) return
     if (process.env.ALMOSTAFA_SHOTS) {
-      win!.show()
+      w.show()
       void captureScreens(process.env.ALMOSTAFA_SHOTS)
       return
     }
-    win!.maximize()
-    win!.show()
+    w.maximize()
+    w.show()
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
     // only the Google Cloud Console / Drive help links are opened, and in the user's own browser
@@ -662,10 +688,22 @@ if (IS_WORKER) {
 } else if (!single) app.quit()
 else {
   app.on('second-instance', () => {
-    if (win) {
+    // the window may already be closed while the previous run is still finishing (sending / backup)
+    if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore()
       win.focus()
+      return
     }
+    if (quitting) {
+      void dialog.showMessageBox({
+        type: 'info',
+        title: 'السيستم لسه بيقفل',
+        message: 'السيستم لسه بيخلص حفظ وإرسال العمليات قبل ما يقفل.',
+        detail: 'استنى دقيقة وافتحه تاني.'
+      })
+      return
+    }
+    createWindow()
   })
   app.whenReady().then(() => {
     void connect()
@@ -703,18 +741,36 @@ async function sendBeforeQuit(): Promise<void> {
   }
 }
 
+/** Resolves after `ms` even if `p` never settles (a stuck network call must not keep the app alive). */
+function atMost<T>(p: Promise<T>, ms: number, label: string): Promise<T | undefined> {
+  return Promise.race([
+    p,
+    new Promise<undefined>((r) =>
+      setTimeout(() => {
+        log(`${label} took longer than ${ms / 1000}s, continuing`)
+        r(undefined)
+      }, ms)
+    )
+  ])
+}
+
 app.on('before-quit', (e) => {
   if (quitting || !services || config.mode !== 'local') return
   if (!dirty && !syncRecording) return
   e.preventDefault()
   quitting = true
-  sendBeforeQuit()
-    .then(() => (dirty ? services!.backup.backup('AUTO') : undefined))
+  // whatever happens, the old process is gone within 3 minutes so the next start is clean
+  setTimeout(() => {
+    log('closing took too long, exiting')
+    app.exit(0)
+  }, 180_000).unref()
+  atMost(sendBeforeQuit(), 90_000, 'sending before quit')
+    .then(() => (dirty ? atMost(services!.backup.backup('AUTO'), 60_000, 'exit backup') : undefined))
     .catch((err) => log('exit backup failed', (err as Error).message))
     .finally(async () => {
-      await sync.close().catch(() => undefined)
-      await services?.db.close().catch(() => undefined)
-      app.quit()
+      await atMost(sync.close().catch(() => undefined), 10_000, 'closing sync')
+      await atMost(services?.db.close().catch(() => undefined) ?? Promise.resolve(), 10_000, 'closing database')
+      app.exit(0)
     })
 })
 
