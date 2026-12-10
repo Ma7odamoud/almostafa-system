@@ -787,7 +787,26 @@ MIGRATIONS.push({
             WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED')
          ) agg
         WHERE o.status <> 'CANCELLED'
-          AND EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED'))`
+          AND EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED'))`,
+
+    // expenses sent from the customers/mobile app are recorded once
+    `ALTER TABLE dbo.expenses ADD app_msg_id UNIQUEIDENTIFIER NULL`,
+    `CREATE UNIQUE INDEX UX_expenses_app_msg ON dbo.expenses(app_msg_id) WHERE app_msg_id IS NOT NULL`,
+
+    // expense categories and expenses list for the customers/mobile app
+    `CREATE VIEW dbo.v_app_expense_categories AS
+       SELECT id, name, is_system
+         FROM dbo.expense_categories
+        WHERE is_archived = 0`,
+
+    `CREATE VIEW dbo.v_app_expenses AS
+       SELECT e.id, e.expense_no, e.category_id, c.name AS category_name, e.name, e.amount,
+              CONVERT(CHAR(10), e.business_date, 23) AS business_date,
+              CONVERT(VARCHAR(19), e.created_at, 120) AS created_at,
+              e.reversal_of_id, e.reversed_by_id, e.reversal_reason, e.notes,
+              CONVERT(VARCHAR(36), e.app_msg_id) AS app_msg_id
+         FROM dbo.expenses e
+         JOIN dbo.expense_categories c ON c.id = e.category_id`
   ]
 })
 

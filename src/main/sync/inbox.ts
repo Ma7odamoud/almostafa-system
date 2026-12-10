@@ -148,6 +148,9 @@ export async function applyMessage(s: Services, m: InboxMessage, record: Recorde
   if (m.kind === 'customer.delete') return deleteCustomer(s, p, record)
   if (m.kind === 'sale.create') return createSale(s, m.msgId, p, record)
   if (m.kind === 'sale.reverse') return reverseSale(s, p, record)
+  if (m.kind === 'expense.create') return createExpense(s, m.msgId, p, record)
+  if (m.kind === 'expense.reverse') return reverseExpense(s, p, record)
+  if (m.kind === 'expense.category.save') return saveExpenseCategory(s, p, record)
   throw new AppError(`نوع رسالة غير معروف: ${m.kind}`)
 }
 
@@ -391,4 +394,64 @@ async function reverseSale(s: Services, p: Rec, record: Recorder): Promise<unkno
     reason: str(p.reason) ?? 'إلغاء من تطبيق الموبايل'
   })) as { id: number }
   return saleResult(s, rev.id)
+}
+
+async function saveExpenseCategory(s: Services, p: Rec, record: Recorder): Promise<{ id: number; name: string }> {
+  const name = str(p.name)
+  if (!name) throw new AppError('اسم البند مطلوب')
+  const existing = await s.db.one<{ id: number; name: string }>('SELECT TOP 1 id, name FROM dbo.expense_categories WHERE name = @n', { n: name })
+  if (existing) return existing
+  const saved = (await record('categories.save', { name })) as { id: number; name: string }
+  return saved
+}
+
+async function expenseResult(s: Services, expenseId: number) {
+  const e = await s.expenses.get(expenseId)
+  return { expenseId: e.id, expenseNo: e.expense_no, amount: e.amount / 100 }
+}
+
+async function createExpense(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const done = await s.db.one<{ id: number }>('SELECT id FROM dbo.expenses WHERE app_msg_id = @m', { m: msgId })
+  if (done) return expenseResult(s, done.id)
+  let categoryId = Number(p.categoryId)
+  let catName = str(p.categoryName)
+  if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
+    if (!catName) throw new AppError('اختر بند المصروف')
+    const cat = await saveExpenseCategory(s, { name: catName }, record)
+    categoryId = cat.id
+    catName = cat.name
+  } else if (!catName) {
+    const row = await s.db.one<{ name: string }>('SELECT name FROM dbo.expense_categories WHERE id = @id', { id: categoryId })
+    catName = row?.name ?? null
+  }
+  const amount = piasters(p.amount, 'المبلغ')
+  if (amount <= 0) throw new AppError('المبلغ يجب أن يكون أكبر من صفر')
+  const exp = (await record('expenses.create', {
+    categoryId,
+    name: str(p.name) ?? catName ?? 'مصروف',
+    amount,
+    date: isoDate(p.date) ?? today(),
+    notes: str(p.notes) ? `${str(p.notes)}`.slice(0, 1000) : 'من تطبيق الموبايل',
+    appMsgId: msgId
+  })) as { id: number }
+  return expenseResult(s, exp.id)
+}
+
+async function reverseExpense(s: Services, p: Rec, record: Recorder): Promise<unknown> {
+  let expenseId = Number(p.expenseId)
+  if (!Number.isSafeInteger(expenseId) || expenseId <= 0) {
+    const em = str(p.expenseMsgId)
+    const found = em ? await s.db.one<{ id: number }>('SELECT id FROM dbo.expenses WHERE app_msg_id = @m', { m: em }) : null
+    expenseId = found?.id ?? 0
+  }
+  if (!expenseId) throw new AppError('المصروف المطلوب إلغاؤه غير موجود في السيستم')
+  const existing = await s.db.one<{ reversed_by_id: number | null }>('SELECT reversed_by_id FROM dbo.expenses WHERE id = @id', { id: expenseId })
+  if (!existing) throw new AppError('المصروف المطلوب إلغاؤه غير موجود في السيستم')
+  if (existing.reversed_by_id) return expenseResult(s, existing.reversed_by_id)
+  const rev = (await record('expenses.reverse', {
+    id: expenseId,
+    date: isoDate(p.date) ?? today(),
+    reason: str(p.reason) ?? 'إلغاء من تطبيق الموبايل'
+  })) as { id: number }
+  return expenseResult(s, rev.id)
 }
