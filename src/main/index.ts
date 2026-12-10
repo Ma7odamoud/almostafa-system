@@ -62,31 +62,40 @@ async function exclusive<T>(label: string, fn: () => Promise<T>): Promise<T> {
 
 const log = (...a: unknown[]) => console.log('[almostafa]', ...a)
 
+let connecting: Promise<void> | null = null
+
 async function connect(): Promise<void> {
-  try {
-    if (services) await services.db.close().catch(() => undefined)
-    services = null
-    const first = loadConfig()
-    if (first.firstRun) {
-      const found = await detectServer(config.server)
-      if (found) {
-        config.server = found
-        saveConfig(config)
+  let run!: Promise<void>
+  run = (async () => {
+    try {
+      if (services) await services.db.close().catch(() => undefined)
+      services = null
+      const first = loadConfig()
+      if (first.firstRun) {
+        const found = await detectServer(config.server)
+        if (found) {
+          config.server = found
+          saveConfig(config)
+        }
       }
+      services = await createServices(activeDbConfig(config), () => ({ dir: config.backupDir, mirrorDir: config.mirrorDir, keepAuto: config.keepAuto }))
+      connectError = null
+      // demo databases never record; the home computer writes to the cloud directly
+      syncRecording = config.mode === 'local' && !process.env.ALMOSTAFA_DB && (await isRecording(services.db))
+      homeCanWrite = config.mode === 'cloud' && (await shopIsSyncing(services.db))
+      log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
+      if (config.mode === 'local') setTimeout(() => void startupBackup(), 30_000)
+    } catch (e) {
+      connectError = (e as Error).message
+      services = null
+      syncRecording = false
+      log('connect failed', connectError)
+    } finally {
+      if (connecting === run) connecting = null
     }
-    services = await createServices(activeDbConfig(config), () => ({ dir: config.backupDir, mirrorDir: config.mirrorDir, keepAuto: config.keepAuto }))
-    connectError = null
-    // demo databases never record; the home computer writes to the cloud directly
-    syncRecording = config.mode === 'local' && !process.env.ALMOSTAFA_DB && (await isRecording(services.db))
-    homeCanWrite = config.mode === 'cloud' && (await shopIsSyncing(services.db))
-    log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
-    if (config.mode === 'local') void startupBackup()
-  } catch (e) {
-    connectError = (e as Error).message
-    services = null
-    syncRecording = false
-    log('connect failed', connectError)
-  }
+  })()
+  connecting = run
+  return run
 }
 
 async function startupBackup(): Promise<void> {
@@ -162,6 +171,7 @@ setInterval(() => {
 }, 60_000)
 
 async function status(): Promise<AppStatus> {
+  if (connecting) await connecting
   let lastBackup: string | null = null
   try {
     lastBackup = services && config.mode === 'local' ? await services.backup.lastBackupAt() : null
@@ -656,8 +666,8 @@ else {
       win.focus()
     }
   })
-  app.whenReady().then(async () => {
-    await connect()
+  app.whenReady().then(() => {
+    void connect()
     createWindow()
   })
 }

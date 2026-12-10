@@ -36,14 +36,27 @@ export interface InboxResult {
 
 type Rec = Record<string, unknown>
 
+const normalizeNumberText = (v: unknown): string =>
+  String(v ?? '')
+    .trim()
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, '')
+
 const piasters = (egp: unknown, label: string): number => {
-  const n = typeof egp === 'string' ? Number(egp.replace(/,/g, '')) : Number(egp ?? 0)
+  let n: number
+  if (typeof egp === 'string') {
+    const cleaned = normalizeNumberText(egp).replace(/,/g, '')
+    n = cleaned === '' ? 0 : Number(cleaned)
+  } else {
+    n = Number(egp ?? 0)
+  }
   if (!Number.isFinite(n) || n < 0) throw new AppError(`${label} غير صحيح`)
   return Math.round(n * 100)
 }
 const centimeters = (m: unknown): number | null => {
   if (m === null || m === undefined || m === '') return null
-  const n = typeof m === 'string' ? Number(m.replace(/,/g, '.')) : Number(m)
+  const n = typeof m === 'string' ? Number(normalizeNumberText(m).replace(/,/g, '.')) : Number(m)
   if (!Number.isFinite(n) || n <= 0) throw new AppError('عدد الأمتار غير صحيح')
   return Math.round(n * 100)
 }
@@ -214,8 +227,19 @@ async function orderResult(s: Services, orderId: number, customerId: number | nu
 }
 
 async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const deposit = piasters(p.deposit ?? p.paid, 'المدفوع')
+  const orderDate = isoDate(p.orderDate) ?? today()
   const done = await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: msgId })
-  if (done) return orderResult(s, done.id, done.customer_id)
+  if (done) {
+    // If an order was already recorded but somehow missed its deposit, ensure the deposit is recorded once
+    if (deposit > 0) {
+      const paidRow = await s.db.one<{ paid: number }>('SELECT ISNULL(SUM(amount), 0) AS paid FROM dbo.tailoring_payments WHERE order_id = @id', { id: done.id })
+      if ((paidRow?.paid ?? 0) === 0) {
+        await record('tailoring.payment', { id: done.id, date: orderDate, kind: 'DEPOSIT', amount: deposit, note: 'عربون', appMsgId: msgId })
+      }
+    }
+    return orderResult(s, done.id, done.customer_id)
+  }
 
   const c = (p.customer ?? {}) as Rec
   const items = Array.isArray(p.items) ? (p.items as Rec[]) : []
@@ -236,9 +260,21 @@ async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder)
   })
   // the customer first (new, or with the measurements taken in this visit)
   const cust = await saveCustomer(s, c, record)
-  const measures = parseMeasurements(JSON.stringify(c.measurements ?? {}))
-  const text = measurementsText(measures, str(c.jacketNotes), str(c.trouserNotes)).slice(0, 2000)
-  const orderDate = isoDate(p.orderDate) ?? today()
+  // Read back the customer's full saved measurements & notes so nothing is ever lost even if the order payload had partial/empty measurements
+  const savedCust = await s.db.one<{ measurements: string | null; jacket_notes: string | null; trouser_notes: string | null; jacket_tailor: string | null; trouser_tailor: string | null; shirt_tailor: string | null }>(
+    'SELECT measurements, jacket_notes, trouser_notes, jacket_tailor, trouser_tailor, shirt_tailor FROM dbo.customers WHERE id = @id',
+    { id: cust.customerId }
+  )
+  const measures = { ...parseMeasurements(savedCust?.measurements), ...parseMeasurements(JSON.stringify(c.measurements ?? {})) }
+  const jNotes = str(c.jacketNotes) ?? savedCust?.jacket_notes ?? null
+  const tNotes = str(c.trouserNotes) ?? savedCust?.trouser_notes ?? null
+  const tailorLines = [
+    (str(c.jacketTailor) ?? savedCust?.jacket_tailor) ? `ترزي الجاكيت: ${str(c.jacketTailor) ?? savedCust?.jacket_tailor}` : '',
+    (str(c.trouserTailor) ?? savedCust?.trouser_tailor) ? `ترزي البنطلون: ${str(c.trouserTailor) ?? savedCust?.trouser_tailor}` : '',
+    (str(c.shirtTailor) ?? savedCust?.shirt_tailor) ? `ترزي القميص: ${str(c.shirtTailor) ?? savedCust?.shirt_tailor}` : ''
+  ].filter(Boolean)
+  const baseText = measurementsText(measures, jNotes, tNotes)
+  const text = [baseText, tailorLines.join(' • ')].filter(Boolean).join('\n').slice(0, 2000)
   let dueDate = isoDate(p.dueDate)
   if (dueDate && dueDate < orderDate) dueDate = null
   const o = (await record('tailoring.save', {
@@ -250,7 +286,7 @@ async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder)
     dueDate,
     measurements: text || null,
     notes: str(p.notes) ? `${str(p.notes)}`.slice(0, 1000) : 'من تطبيق العملاء',
-    deposit: piasters(p.deposit, 'المدفوع'),
+    deposit,
     appMsgId: msgId
   })) as { id: number }
   return orderResult(s, o.id, cust.customerId)

@@ -69,11 +69,23 @@ export class CustomerService {
           if (same) throw new AppError(`فيه عميل متسجل بالاسم ده: «${same.name}». افتحه من قائمة العملاء، أو فرّق الاسم (مثلاً زوّد اسم الأب أو المنطقة).`)
         }
       }
+      const existing = id
+        ? await q.one<{ measurements: string | null; jacket_notes: string | null; trouser_notes: string | null; jacket_tailor: string | null; trouser_tailor: string | null; shirt_tailor: string | null }>(
+            'SELECT measurements, jacket_notes, trouser_notes, jacket_tailor, trouser_tailor, shirt_tailor FROM dbo.customers WHERE id = @id',
+            { id }
+          )
+        : null
       const values: Record<string, ParamValue> = { name: d.name, phone: d.phone, notes: d.notes }
       if (d.appId) values.app_id = d.appId
       if (d.measurements !== undefined) {
-        const m = cleanMeasurements(d.measurements)
-        values.measurements = Object.keys(m).length ? JSON.stringify(m) : null
+        const incoming = cleanMeasurements(d.measurements)
+        if (d.appId && existing?.measurements) {
+          // From the customers app: merge non-empty measurements so an order or partial update never wipes saved measurements
+          const merged = { ...parseMeasurements(existing.measurements), ...incoming }
+          values.measurements = Object.keys(merged).length ? JSON.stringify(merged) : null
+        } else {
+          values.measurements = Object.keys(incoming).length ? JSON.stringify(incoming) : null
+        }
       }
       for (const [k, col] of [
         ['jacketNotes', 'jacket_notes'],
@@ -82,7 +94,11 @@ export class CustomerService {
         ['trouserTailor', 'trouser_tailor'],
         ['shirtTailor', 'shirt_tailor']
       ] as const) {
-        if (d[k] !== undefined) values[col] = d[k] ?? null
+        if (d[k] !== undefined) {
+          const val = d[k] ?? null
+          if (d.appId && !val && existing && existing[col]) continue
+          values[col] = val
+        }
       }
       if (id) {
         const cols = Object.keys(values)
