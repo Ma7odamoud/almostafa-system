@@ -198,6 +198,7 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
   const [to, setTo] = useState(today())
   const [search, setSearch] = useState('')
   const [typeId, setTypeId] = useState('')
+  const [kind, setKind] = useState('')
   const q = useDebounced(search)
   const types = useAsync(() => api<Lookup[]>('types.list'), [])
   const list = useAsync(
@@ -208,9 +209,10 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
         from: from || null,
         to: to || null,
         search: q || null,
-        typeId: typeId ? Number(typeId) : null
+        typeId: typeId ? Number(typeId) : null,
+        kind: kind || null
       }),
-    [page, from, to, q, typeId]
+    [page, from, to, q, typeId, kind]
   )
   const t = list.data?.totals
   return (
@@ -220,6 +222,11 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
         <Input type="date" className="w-40" value={from} onChange={(e) => (setFrom(e.target.value), setPage(1))} />
         <span className="text-sm text-ink-500">إلى</span>
         <Input type="date" className="w-40" value={to} onChange={(e) => (setTo(e.target.value), setPage(1))} />
+        <Select className="w-40" value={kind} onChange={(e) => (setKind(e.target.value), setPage(1))}>
+          <option value="">الكل (بيع + تفصيل)</option>
+          <option value="SALE">بيع قماش مباشر</option>
+          <option value="TAILORING">قماش من التفصيل</option>
+        </Select>
         <Select className="w-40" value={typeId} onChange={(e) => (setTypeId(e.target.value), setPage(1))}>
           <option value="">كل الأنواع</option>
           {types.data?.map((x) => (
@@ -238,7 +245,7 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
       </div>
       {t && (
         <div className="grid grid-cols-2 gap-3 border-b border-ink-100 bg-ink-50/60 px-4 py-3 text-sm md:grid-cols-5">
-          <div>عدد الفواتير: <b>{list.data?.total}</b></div>
+          <div>عدد العمليات: <b>{list.data?.total}</b></div>
           <div>الأمتار: <b className="num">{formatMeters(t.qty)}</b></div>
           <div>الإيراد: <b className="num">{formatEGP(t.revenue)}</b></div>
           <div>التكلفة: <b className="num">{formatEGP(t.cost)}</b></div>
@@ -254,7 +261,7 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
           <table className="tbl">
             <thead>
               <tr>
-                <th>الفاتورة</th>
+                <th>الفاتورة / الطلب</th>
                 <th>التاريخ</th>
                 <th>الأصناف</th>
                 <th>العميل</th>
@@ -267,8 +274,11 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
             </thead>
             <tbody>
               {list.data.rows.map((s) => (
-                <tr key={s.id} className="clickable" onClick={() => onOpen(s.id)}>
-                  <td className="num font-semibold">{s.invoice_no}</td>
+                <tr key={`${s.source ?? 'SALE'}-${s.id}`} className="clickable" onClick={() => onOpen(s.id)}>
+                  <td className="num font-semibold">
+                    {s.invoice_no}{' '}
+                    {s.source === 'TAILORING' && <Badge tone="blue">تفصيل</Badge>}
+                  </td>
                   <td className="num text-ink-500">{s.business_date}</td>
                   <td className="max-w-[240px] truncate">{s.fabric_names}</td>
                   <td>{s.customer_name ?? '—'}</td>
@@ -276,7 +286,7 @@ function SalesList({ onOpen }: { onOpen: (id: number) => void }) {
                   <td><Money v={s.revenue} /></td>
                   <td className="text-ink-500"><Money v={s.cost} /></td>
                   <td><Money v={s.profit} colored /></td>
-                  <td>{s.reversal_of_id ? <Badge tone="amber">إلغاء {s.reversal_of_no}</Badge> : s.reversed_by_id ? <Badge tone="red">ملغاة</Badge> : null}</td>
+                  <td>{s.source === 'TAILORING' ? <Badge tone="blue">من التفصيل</Badge> : s.reversal_of_id ? <Badge tone="amber">إلغاء {s.reversal_of_no}</Badge> : s.reversed_by_id ? <Badge tone="red">ملغاة</Badge> : null}</td>
                 </tr>
               ))}
             </tbody>
@@ -310,19 +320,22 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
       else n.add(id)
       return n
     })
-  const canReverse = !s.reversal_of_id && !s.reversed_by_id
+  const isTailoring = s.source === 'TAILORING'
+  const canReverse = !isTailoring && !s.reversal_of_id && !s.reversed_by_id
   return (
     <Modal
       open
       onClose={onClose}
-      title={`فاتورة بيع ${s.invoice_no}`}
+      title={isTailoring ? `قماش من طلب التفصيل ${s.invoice_no}` : `فاتورة بيع ${s.invoice_no}`}
       width="max-w-3xl"
       footer={
         <>
           <Button onClick={onClose}>إغلاق</Button>
-          <Button variant="primary" icon={<Printer className="size-4" />} loading={printing} onClick={() => print(async () => api('sales.print', s.id))}>
-            طباعة الفاتورة
-          </Button>
+          {!isTailoring && (
+            <Button variant="primary" icon={<Printer className="size-4" />} loading={printing} onClick={() => print(async () => api('sales.print', s.id))}>
+              طباعة الفاتورة
+            </Button>
+          )}
         </>
       }
     >
@@ -332,6 +345,7 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
         <div>العميل: <b>{s.customer_name ?? '—'}</b></div>
         <div>الموبايل: <b className="num">{s.customer_phone ?? '—'}</b></div>
       </div>
+      {isTailoring && <Notice tone="info">القماش ده جاي من طلب التفصيل {s.invoice_no} — ظاهر هنا بسعره عشان تتابع القماش الخارج في التفصيل، لكن مش متسجل كفاتورة بيع منفصلة وحسبته تبع التفصيل.</Notice>}
       {s.reversal_of_id && <Notice tone="warn">هذه فاتورة إلغاء للفاتورة {s.reversal_of_no}. السبب: {s.reversal_reason}</Notice>}
       {s.reversed_by_id && <Notice tone="warn">تم إلغاء هذه الفاتورة بالقيد {s.reversed_by_no}. تبقى في سجل يومها الأصلي كما هي.</Notice>}
       <table className="tbl mt-3">
