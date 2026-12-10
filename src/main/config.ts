@@ -112,7 +112,7 @@ export async function detectServer(preferred: string): Promise<string | null> {
   const candidates = [preferred, '.\\SQL2025', '.\\SQLEXPRESS', '.', '(localdb)\\MSSQLLocalDB'].filter((v, i, a) => a.indexOf(v) === i)
   for (const server of candidates) {
     try {
-      await withMaster({ server, database: 'master' }, (m) => m.one('SELECT 1 AS ok'))
+      await withMaster({ server, database: 'master' }, (m) => m.one('SELECT 1 AS ok'), 3000)
       return server
     } catch {
       /* try next */

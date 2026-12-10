@@ -628,6 +628,96 @@ MIGRATIONS.push({
   ]
 })
 
+MIGRATIONS.push({
+  version: 12,
+  name: 'app_fabric_sales',
+  batches: [
+    // a fabric sale sent from the customers/mobile app is recorded once
+    `ALTER TABLE dbo.sales ADD app_msg_id UNIQUEIDENTIFIER NULL`,
+    `CREATE UNIQUE INDEX UX_sales_app_msg ON dbo.sales(app_msg_id) WHERE app_msg_id IS NOT NULL`,
+
+    // include stock quantity, value, and weighted-average cost in v_app_fabrics so the app can show live cost & profit
+    `ALTER VIEW dbo.v_app_fabrics AS
+       SELECT f.id, f.sku, f.name, t.name AS type_name, f.default_sell_price AS sell_price,
+              CAST(CASE WHEN f.stock_qty - f.reserved_qty > 0 THEN f.stock_qty - f.reserved_qty ELSE 0 END AS BIGINT) AS available_cm,
+              f.is_archived, f.updated_at,
+              f.stock_qty AS stock_cm,
+              f.stock_value,
+              CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 100.0 / f.stock_qty, 0) AS BIGINT) ELSE f.last_purchase_cost END AS avg_cost
+         FROM dbo.fabrics f
+         LEFT JOIN dbo.fabric_types t ON t.id = f.type_id`,
+
+    // fabric sales list + lines (plus store fabric used in tailoring orders, tagged as TAILORING) for the customers/mobile app
+    `CREATE VIEW dbo.v_app_sales AS
+       SELECT s.id, s.invoice_no, s.customer_id,
+              COALESCE(s.customer_name, c.name) AS customer_name,
+              COALESCE(s.customer_phone, c.phone) AS customer_phone,
+              CONVERT(CHAR(10), s.business_date, 23) AS business_date,
+              CONVERT(VARCHAR(19), s.created_at, 120) AS created_at,
+              s.total_qty, s.revenue, s.cost, s.profit,
+              s.reversal_of_id, ro.invoice_no AS reversal_of_no,
+              s.reversed_by_id, rb.invoice_no AS reversed_by_no,
+              s.reversal_reason, s.notes,
+              CONVERT(VARCHAR(36), s.app_msg_id) AS app_msg_id,
+              'SALE' AS source,
+              STUFF((SELECT N'، ' + f.name FROM dbo.sale_lines l JOIN dbo.fabrics f ON f.id = l.fabric_id
+                      WHERE l.sale_id = s.id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS fabric_names,
+              (SELECT l.id, l.fabric_id, f.name AS fabric_name, f.sku, t.name AS type_name,
+                      l.qty, l.unit_price, l.unit_cost, l.revenue, l.cost, l.profit
+                 FROM dbo.sale_lines l
+                 JOIN dbo.fabrics f ON f.id = l.fabric_id
+                 LEFT JOIN dbo.fabric_types t ON t.id = f.type_id
+                WHERE l.sale_id = s.id
+                ORDER BY l.id
+                FOR JSON PATH) AS lines_json
+         FROM dbo.sales s
+         LEFT JOIN dbo.customers c ON c.id = s.customer_id
+         LEFT JOIN dbo.sales ro ON ro.id = s.reversal_of_id
+         LEFT JOIN dbo.sales rb ON rb.id = s.reversed_by_id
+       UNION ALL
+       SELECT -o.id AS id, o.order_no AS invoice_no, o.customer_id,
+              COALESCE(o.customer_name, c.name) AS customer_name,
+              COALESCE(o.customer_phone, c.phone) AS customer_phone,
+              CONVERT(CHAR(10), o.order_date, 23) AS business_date,
+              CONVERT(VARCHAR(19), o.created_at, 120) AS created_at,
+              ISNULL(agg.total_qty, 0) AS total_qty,
+              ISNULL(agg.revenue, 0) AS revenue,
+              ISNULL(agg.cost, 0) AS cost,
+              ISNULL(agg.revenue, 0) - ISNULL(agg.cost, 0) AS profit,
+              CAST(NULL AS INT) AS reversal_of_id, CAST(NULL AS NVARCHAR(30)) AS reversal_of_no,
+              CAST(NULL AS INT) AS reversed_by_id, CAST(NULL AS NVARCHAR(30)) AS reversed_by_no,
+              CAST(NULL AS NVARCHAR(500)) AS reversal_reason, o.notes,
+              CONVERT(VARCHAR(36), o.app_msg_id) AS app_msg_id,
+              'TAILORING' AS source,
+              STUFF((SELECT N'، ' + f.name FROM dbo.tailoring_fabric_lines l JOIN dbo.fabrics f ON f.id = l.fabric_id
+                      WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED') FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS fabric_names,
+              (SELECT l.id, l.fabric_id, f.name AS fabric_name, f.sku, t.name AS type_name, l.qty,
+                      ISNULL(f.default_sell_price, 0) AS unit_price,
+                      CASE WHEN l.qty > 0 THEN CAST(ROUND(ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) * 100.0 / l.qty, 0) AS BIGINT) ELSE 0 END AS unit_cost,
+                      CAST(ROUND(l.qty * ISNULL(f.default_sell_price, 0) / 100.0, 0) AS BIGINT) AS revenue,
+                      ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) AS cost,
+                      CAST(ROUND(l.qty * ISNULL(f.default_sell_price, 0) / 100.0, 0) AS BIGINT) - ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) AS profit
+                 FROM dbo.tailoring_fabric_lines l
+                 JOIN dbo.fabrics f ON f.id = l.fabric_id
+                 LEFT JOIN dbo.fabric_types t ON t.id = f.type_id
+                WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED')
+                ORDER BY l.id
+                FOR JSON PATH) AS lines_json
+         FROM dbo.tailoring_orders o
+         LEFT JOIN dbo.customers c ON c.id = o.customer_id
+         OUTER APPLY (
+           SELECT SUM(l.qty) AS total_qty,
+                  SUM(CAST(ROUND(l.qty * ISNULL(f.default_sell_price, 0) / 100.0, 0) AS BIGINT)) AS revenue,
+                  SUM(ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END)) AS cost
+             FROM dbo.tailoring_fabric_lines l
+             JOIN dbo.fabrics f ON f.id = l.fabric_id
+            WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED')
+         ) agg
+        WHERE o.status <> 'CANCELLED'
+          AND EXISTS (SELECT 1 FROM dbo.tailoring_fabric_lines l WHERE l.order_id = o.id AND l.state IN ('RESERVED', 'CONSUMED'))`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {

@@ -36,14 +36,27 @@ export interface InboxResult {
 
 type Rec = Record<string, unknown>
 
+const normalizeNumberText = (v: unknown): string =>
+  String(v ?? '')
+    .trim()
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, '')
+
 const piasters = (egp: unknown, label: string): number => {
-  const n = typeof egp === 'string' ? Number(egp.replace(/,/g, '')) : Number(egp ?? 0)
+  let n: number
+  if (typeof egp === 'string') {
+    const cleaned = normalizeNumberText(egp).replace(/,/g, '')
+    n = cleaned === '' ? 0 : Number(cleaned)
+  } else {
+    n = Number(egp ?? 0)
+  }
   if (!Number.isFinite(n) || n < 0) throw new AppError(`${label} غير صحيح`)
   return Math.round(n * 100)
 }
 const centimeters = (m: unknown): number | null => {
   if (m === null || m === undefined || m === '') return null
-  const n = typeof m === 'string' ? Number(m.replace(/,/g, '.')) : Number(m)
+  const n = typeof m === 'string' ? Number(normalizeNumberText(m).replace(/,/g, '.')) : Number(m)
   if (!Number.isFinite(n) || n <= 0) throw new AppError('عدد الأمتار غير صحيح')
   return Math.round(n * 100)
 }
@@ -131,7 +144,10 @@ export async function applyMessage(s: Services, m: InboxMessage, record: Recorde
   if (m.kind === 'customer.save') return saveCustomer(s, p, record)
   if (m.kind === 'order.create') return createOrder(s, m.msgId, p, record)
   if (m.kind === 'order.payment') return addPayment(s, m.msgId, p, record)
+  if (m.kind === 'order.setPaid') return setOrderPaid(s, m.msgId, p, record)
   if (m.kind === 'customer.delete') return deleteCustomer(s, p, record)
+  if (m.kind === 'sale.create') return createSale(s, m.msgId, p, record)
+  if (m.kind === 'sale.reverse') return reverseSale(s, p, record)
   throw new AppError(`نوع رسالة غير معروف: ${m.kind}`)
 }
 
@@ -207,12 +223,23 @@ async function deleteCustomer(s: Services, c: Rec, record: Recorder): Promise<{ 
 
 async function orderResult(s: Services, orderId: number, customerId: number | null) {
   const o = await s.tailoring.get(orderId)
-  return { orderId: o.id, orderNo: o.order_no, customerId: customerId ?? o.customer_id, status: o.status, remaining: o.remaining / 100 }
+  return { orderId: o.id, orderNo: o.order_no, customerId: customerId ?? o.customer_id, status: o.status, paid: o.paid / 100, remaining: o.remaining / 100 }
 }
 
 async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const deposit = piasters(p.deposit ?? p.paid, 'المدفوع')
+  const orderDate = isoDate(p.orderDate) ?? today()
   const done = await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: msgId })
-  if (done) return orderResult(s, done.id, done.customer_id)
+  if (done) {
+    // If an order was already recorded but somehow missed its deposit, ensure the deposit is recorded once
+    if (deposit > 0) {
+      const paidRow = await s.db.one<{ paid: number }>('SELECT ISNULL(SUM(amount), 0) AS paid FROM dbo.tailoring_payments WHERE order_id = @id', { id: done.id })
+      if ((paidRow?.paid ?? 0) === 0) {
+        await record('tailoring.payment', { id: done.id, date: orderDate, kind: 'DEPOSIT', amount: deposit, note: 'عربون', appMsgId: msgId })
+      }
+    }
+    return orderResult(s, done.id, done.customer_id)
+  }
 
   const c = (p.customer ?? {}) as Rec
   const items = Array.isArray(p.items) ? (p.items as Rec[]) : []
@@ -233,9 +260,21 @@ async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder)
   })
   // the customer first (new, or with the measurements taken in this visit)
   const cust = await saveCustomer(s, c, record)
-  const measures = parseMeasurements(JSON.stringify(c.measurements ?? {}))
-  const text = measurementsText(measures, str(c.jacketNotes), str(c.trouserNotes)).slice(0, 2000)
-  const orderDate = isoDate(p.orderDate) ?? today()
+  // Read back the customer's full saved measurements & notes so nothing is ever lost even if the order payload had partial/empty measurements
+  const savedCust = await s.db.one<{ measurements: string | null; jacket_notes: string | null; trouser_notes: string | null; jacket_tailor: string | null; trouser_tailor: string | null; shirt_tailor: string | null }>(
+    'SELECT measurements, jacket_notes, trouser_notes, jacket_tailor, trouser_tailor, shirt_tailor FROM dbo.customers WHERE id = @id',
+    { id: cust.customerId }
+  )
+  const measures = { ...parseMeasurements(savedCust?.measurements), ...parseMeasurements(JSON.stringify(c.measurements ?? {})) }
+  const jNotes = str(c.jacketNotes) ?? savedCust?.jacket_notes ?? null
+  const tNotes = str(c.trouserNotes) ?? savedCust?.trouser_notes ?? null
+  const tailorLines = [
+    (str(c.jacketTailor) ?? savedCust?.jacket_tailor) ? `ترزي الجاكيت: ${str(c.jacketTailor) ?? savedCust?.jacket_tailor}` : '',
+    (str(c.trouserTailor) ?? savedCust?.trouser_tailor) ? `ترزي البنطلون: ${str(c.trouserTailor) ?? savedCust?.trouser_tailor}` : '',
+    (str(c.shirtTailor) ?? savedCust?.shirt_tailor) ? `ترزي القميص: ${str(c.shirtTailor) ?? savedCust?.shirt_tailor}` : ''
+  ].filter(Boolean)
+  const baseText = measurementsText(measures, jNotes, tNotes)
+  const text = [baseText, tailorLines.join(' • ')].filter(Boolean).join('\n').slice(0, 2000)
   let dueDate = isoDate(p.dueDate)
   if (dueDate && dueDate < orderDate) dueDate = null
   const o = (await record('tailoring.save', {
@@ -247,7 +286,7 @@ async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder)
     dueDate,
     measurements: text || null,
     notes: str(p.notes) ? `${str(p.notes)}`.slice(0, 1000) : 'من تطبيق العملاء',
-    deposit: piasters(p.deposit, 'المدفوع'),
+    deposit,
     appMsgId: msgId
   })) as { id: number }
   return orderResult(s, o.id, cust.customerId)
@@ -258,15 +297,98 @@ async function addPayment(s: Services, msgId: string, p: Rec, record: Recorder):
   const order = orderMsg ? await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg }) : null
   if (!order) throw new AppError('الطلب اللي عليه الدفعة مش موجود في السيستم')
   const amount = piasters(p.amount, 'المبلغ')
+  const kind = p.kind === 'REFUND' ? 'REFUND' : 'PAYMENT'
   if (amount > 0) {
     await record('tailoring.payment', {
       id: order.id,
       date: isoDate(p.date) ?? today(),
-      kind: 'PAYMENT',
+      kind,
       amount,
-      note: str(p.note) ?? 'دفعة من تطبيق العملاء',
+      note: str(p.note) ?? (kind === 'REFUND' ? 'تعديل المدفوع من تطبيق العملاء' : 'دفعة من تطبيق العملاء'),
       appMsgId: msgId
     })
   }
   return orderResult(s, order.id, order.customer_id)
+}
+
+/** Sets the order's total paid amount to the exact value edited in the app (records PAYMENT or REFUND for the difference). */
+async function setOrderPaid(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const orderMsg = str(p.orderMsgId)
+  const order = orderMsg ? await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg }) : null
+  if (!order) throw new AppError('الطلب اللي عليه الدفعة مش موجود في السيستم')
+  if (await s.db.one('SELECT 1 AS x FROM dbo.tailoring_payments WHERE app_msg_id = @m', { m: msgId })) {
+    return orderResult(s, order.id, order.customer_id)
+  }
+  const target = piasters(p.paid, 'المدفوع')
+  const cur = await s.db.one<{ paid: number }>('SELECT ISNULL(SUM(amount), 0) AS paid FROM dbo.tailoring_payments WHERE order_id = @id', { id: order.id })
+  const current = cur?.paid ?? 0
+  const diff = target - current
+  if (diff !== 0) {
+    await record('tailoring.payment', {
+      id: order.id,
+      date: isoDate(p.date) ?? today(),
+      kind: diff > 0 ? 'PAYMENT' : 'REFUND',
+      amount: Math.abs(diff),
+      note: str(p.note) ?? 'تعديل المدفوع من تطبيق العملاء',
+      appMsgId: msgId
+    })
+  }
+  return orderResult(s, order.id, order.customer_id)
+}
+
+async function saleResult(s: Services, saleId: number) {
+  const sale = await s.sales.get(saleId)
+  return {
+    saleId: sale.id,
+    invoiceNo: sale.invoice_no,
+    revenue: sale.revenue / 100,
+    cost: sale.cost / 100,
+    profit: sale.profit / 100
+  }
+}
+
+async function createSale(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const done = await s.db.one<{ id: number }>('SELECT id FROM dbo.sales WHERE app_msg_id = @m', { m: msgId })
+  if (done) return saleResult(s, done.id)
+  const rawLines = Array.isArray(p.lines) ? (p.lines as Rec[]) : []
+  if (!rawLines.length) throw new AppError('الفاتورة مفيهاش أصناف')
+  const lines = rawLines.map((l, i) => {
+    const fabricId = Number(l.fabricId)
+    if (!Number.isSafeInteger(fabricId) || fabricId <= 0) throw new AppError(`اختر القماش في السطر ${i + 1}`)
+    const qty = centimeters(l.meters)
+    if (!qty) throw new AppError(`اكتب عدد الأمتار في السطر ${i + 1}`)
+    return {
+      fabricId,
+      qty,
+      unitPrice: piasters(l.unitPrice, `سعر المتر في السطر ${i + 1}`)
+    }
+  })
+  const sale = (await record('sales.create', {
+    date: isoDate(p.date) ?? today(),
+    customerName: str(p.customerName),
+    customerPhone: str(p.customerPhone),
+    notes: str(p.notes) ? `${str(p.notes)}`.slice(0, 1000) : 'من تطبيق الموبايل',
+    lines,
+    appMsgId: msgId
+  })) as { id: number }
+  return saleResult(s, sale.id)
+}
+
+async function reverseSale(s: Services, p: Rec, record: Recorder): Promise<unknown> {
+  let saleId = Number(p.saleId)
+  if (!Number.isSafeInteger(saleId) || saleId <= 0) {
+    const sm = str(p.saleMsgId)
+    const found = sm ? await s.db.one<{ id: number }>('SELECT id FROM dbo.sales WHERE app_msg_id = @m', { m: sm }) : null
+    saleId = found?.id ?? 0
+  }
+  if (!saleId) throw new AppError('الفاتورة المطلوب إلغاؤها غير موجودة في السيستم')
+  const existing = await s.db.one<{ reversed_by_id: number | null }>('SELECT reversed_by_id FROM dbo.sales WHERE id = @id', { id: saleId })
+  if (!existing) throw new AppError('الفاتورة المطلوب إلغاؤها غير موجودة في السيستم')
+  if (existing.reversed_by_id) return saleResult(s, existing.reversed_by_id)
+  const rev = (await record('sales.reverse', {
+    id: saleId,
+    date: isoDate(p.date) ?? today(),
+    reason: str(p.reason) ?? 'إلغاء من تطبيق الموبايل'
+  })) as { id: number }
+  return saleResult(s, rev.id)
 }

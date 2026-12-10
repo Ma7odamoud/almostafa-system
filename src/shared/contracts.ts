@@ -138,7 +138,8 @@ export const SaleInput = z.object({
   notes: optText(1000),
   lines: z
     .array(z.object({ fabricId: id, qty, unitPrice }))
-    .min(1, 'أضف صنفاً واحداً على الأقل')
+    .min(1, 'أضف صنفاً واحداً على الأقل'),
+  appMsgId: z.string().uuid().nullish()
 })
 export type SaleInput = z.input<typeof SaleInput>
 

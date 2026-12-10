@@ -121,6 +121,8 @@ export interface Sale {
   reversed_by_no: string | null
   reversal_reason: string | null
   notes: string | null
+  source?: 'SALE' | 'TAILORING'
+  tailoring_order_id?: number | null
   fabric_names?: string
   lines?: SaleLine[]
 }
