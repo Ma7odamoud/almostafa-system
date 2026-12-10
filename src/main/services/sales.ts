@@ -159,9 +159,9 @@ export class SalesService {
                 CONVERT(CHAR(10), o.order_date, 23) AS business_date,
                 CONVERT(VARCHAR(19), o.created_at, 120) AS created_at,
                 ISNULL(agg.total_qty, 0) AS total_qty,
-                ISNULL(agg.revenue, 0) AS revenue,
+                ISNULL(agg.cost, 0) AS revenue,
                 ISNULL(agg.cost, 0) AS cost,
-                ISNULL(agg.revenue, 0) - ISNULL(agg.cost, 0) AS profit,
+                CAST(0 AS BIGINT) AS profit,
                 CAST(NULL AS INT) AS reversal_of_id, CAST(NULL AS NVARCHAR(30)) AS reversal_of_no,
                 CAST(NULL AS INT) AS reversed_by_id, CAST(NULL AS NVARCHAR(30)) AS reversed_by_no,
                 CAST(NULL AS NVARCHAR(500)) AS reversal_reason,
@@ -170,7 +170,6 @@ export class SalesService {
            LEFT JOIN dbo.customers c ON c.id = o.customer_id
            OUTER APPLY (
              SELECT SUM(l.qty) AS total_qty,
-                    SUM(CAST(ROUND(l.qty * ISNULL(f.default_sell_price, 0) / 100.0, 0) AS BIGINT)) AS revenue,
                     SUM(ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END)) AS cost
                FROM dbo.tailoring_fabric_lines l
                JOIN dbo.fabrics f ON f.id = l.fabric_id
@@ -182,11 +181,11 @@ export class SalesService {
       if (!o) throw new AppError('طلب التفصيل غير موجود')
       o.lines = await this.db.query<SaleLine>(
         `SELECT l.id, l.fabric_id, f.name AS fabric_name, f.sku, t.name AS type_name, l.qty,
-                ISNULL(f.default_sell_price, 0) AS unit_price,
+                CASE WHEN l.qty > 0 THEN CAST(ROUND(ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) * 100.0 / l.qty, 0) AS BIGINT) ELSE 0 END AS unit_price,
                 CASE WHEN l.qty > 0 THEN CAST(ROUND(ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) * 100.0 / l.qty, 0) AS BIGINT) ELSE 0 END AS unit_cost,
-                CAST(ROUND(l.qty * ISNULL(f.default_sell_price, 0) / 100.0, 0) AS BIGINT) AS revenue,
+                ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) AS revenue,
                 ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) AS cost,
-                CAST(ROUND(l.qty * ISNULL(f.default_sell_price, 0) / 100.0, 0) AS BIGINT) - ISNULL(l.cost, CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END) AS profit
+                CAST(0 AS BIGINT) AS profit
            FROM dbo.tailoring_fabric_lines l
            JOIN dbo.fabrics f ON f.id = l.fabric_id
            LEFT JOIN dbo.fabric_types t ON t.id = f.type_id
@@ -260,9 +259,9 @@ export class SalesService {
                COALESCE(o.customer_phone, c.phone) AS customer_phone,
                CONVERT(CHAR(10), o.order_date, 23) AS business_date, CONVERT(VARCHAR(19), o.created_at, 120) AS created_at,
                ISNULL(agg.total_qty, 0) AS total_qty,
-               ISNULL(agg.revenue, 0) AS revenue,
+               ISNULL(agg.cost, 0) AS revenue,
                ISNULL(agg.cost, 0) AS cost,
-               ISNULL(agg.revenue, 0) - ISNULL(agg.cost, 0) AS profit,
+               CAST(0 AS BIGINT) AS profit,
                CAST(NULL AS INT) AS reversal_of_id, CAST(NULL AS NVARCHAR(30)) AS reversal_of_no,
                CAST(NULL AS INT) AS reversed_by_id, CAST(NULL AS NVARCHAR(30)) AS reversed_by_no,
                CAST(NULL AS NVARCHAR(500)) AS reversal_reason, o.notes,
@@ -273,7 +272,6 @@ export class SalesService {
           LEFT JOIN dbo.customers c ON c.id = o.customer_id
           OUTER APPLY (
             SELECT SUM(l.qty) AS total_qty,
-                   SUM(CAST(ROUND(l.qty * ISNULL(fb.default_sell_price, 0) / 100.0, 0) AS BIGINT)) AS revenue,
                    SUM(ISNULL(l.cost, CASE WHEN fb.stock_qty > 0 THEN CAST(ROUND(fb.stock_value * 1.0 * l.qty / fb.stock_qty, 0) AS BIGINT) ELSE CAST(ROUND(l.qty * fb.last_purchase_cost / 100.0, 0) AS BIGINT) END)) AS cost
               FROM dbo.tailoring_fabric_lines l
               JOIN dbo.fabrics fb ON fb.id = l.fabric_id
