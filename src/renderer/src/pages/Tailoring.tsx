@@ -93,8 +93,7 @@ export function Tailoring() {
                   <th>تاريخ الطلب</th>
                   <th>التسليم</th>
                   <th>سعر البدلة</th>
-                  <th>التكلفة</th>
-                  <th>الربح</th>
+                  <th>المدفوع</th>
                   <th>المتبقي</th>
                   <th>الحالة</th>
                   <th className="w-24">إجراء</th>
@@ -119,11 +118,7 @@ export function Tailoring() {
                       <td className="num text-ink-500">{o.order_date}</td>
                       <td className={cx('num', late ? 'font-bold text-red-600' : 'text-ink-500')}>{o.due_date ?? '—'}</td>
                       <td><Money v={o.suit_price} /></td>
-                      <td className="text-ink-500"><Money v={o.fabric_cost + o.tailor_fee + o.extra_costs} /></td>
-                      <td>
-                        <Money v={o.profit} colored className={o.profit_is_projected ? 'opacity-60' : ''} />
-                        {o.profit_is_projected && o.status !== 'CANCELLED' && <div className="text-[11px] text-ink-400">متوقع</div>}
-                      </td>
+                      <td>{o.paid > 0 ? <Money v={o.paid} className="text-emerald-700" /> : <span className="text-ink-300">—</span>}</td>
                       <td>{o.remaining > 0 ? <Money v={o.remaining} className="font-semibold text-amber-700" /> : <span className="text-ink-300">—</span>}</td>
                       <td><Badge tone={STATUS_TONE[o.status]}>{STATUS_LABEL[o.status]}</Badge></td>
                       <td onClick={(e) => e.stopPropagation()}>
