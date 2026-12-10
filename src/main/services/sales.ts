@@ -29,6 +29,10 @@ export class SalesService {
   async create(input: SaleInput): Promise<Sale> {
     const d = SaleInput.parse(input)
     const id = await this.db.tx(async (q) => {
+      if (d.appMsgId) {
+        const done = await q.one<{ id: number }>('SELECT id FROM dbo.sales WHERE app_msg_id = @m', { m: d.appMsgId })
+        if (done) return done.id
+      }
       const customerId = await ensureCustomer(q, d.customerId, d.customerName, d.customerPhone)
 
       // 1) lock every fabric and price each line at weighted-average cost (simulating the pool so
@@ -66,7 +70,8 @@ export class SalesService {
         revenue,
         cost,
         profit: revenue - cost,
-        notes: d.notes
+        notes: d.notes,
+        app_msg_id: d.appMsgId ?? null
       })
 
       // 3) lines + stock movements (the ledger recomputes the same cost; any mismatch aborts everything)

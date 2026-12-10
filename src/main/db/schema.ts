@@ -628,6 +628,54 @@ MIGRATIONS.push({
   ]
 })
 
+MIGRATIONS.push({
+  version: 12,
+  name: 'app_fabric_sales',
+  batches: [
+    // a fabric sale sent from the customers/mobile app is recorded once
+    `ALTER TABLE dbo.sales ADD app_msg_id UNIQUEIDENTIFIER NULL`,
+    `CREATE UNIQUE INDEX UX_sales_app_msg ON dbo.sales(app_msg_id) WHERE app_msg_id IS NOT NULL`,
+
+    // include stock quantity, value, and weighted-average cost in v_app_fabrics so the app can show live cost & profit
+    `ALTER VIEW dbo.v_app_fabrics AS
+       SELECT f.id, f.sku, f.name, t.name AS type_name, f.default_sell_price AS sell_price,
+              CAST(CASE WHEN f.stock_qty - f.reserved_qty > 0 THEN f.stock_qty - f.reserved_qty ELSE 0 END AS BIGINT) AS available_cm,
+              f.is_archived, f.updated_at,
+              f.stock_qty AS stock_cm,
+              f.stock_value,
+              CASE WHEN f.stock_qty > 0 THEN CAST(ROUND(f.stock_value * 100.0 / f.stock_qty, 0) AS BIGINT) ELSE f.last_purchase_cost END AS avg_cost
+         FROM dbo.fabrics f
+         LEFT JOIN dbo.fabric_types t ON t.id = f.type_id`,
+
+    // fabric sales list + lines for the customers/mobile app
+    `CREATE VIEW dbo.v_app_sales AS
+       SELECT s.id, s.invoice_no, s.customer_id,
+              COALESCE(s.customer_name, c.name) AS customer_name,
+              COALESCE(s.customer_phone, c.phone) AS customer_phone,
+              CONVERT(CHAR(10), s.business_date, 23) AS business_date,
+              CONVERT(VARCHAR(19), s.created_at, 120) AS created_at,
+              s.total_qty, s.revenue, s.cost, s.profit,
+              s.reversal_of_id, ro.invoice_no AS reversal_of_no,
+              s.reversed_by_id, rb.invoice_no AS reversed_by_no,
+              s.reversal_reason, s.notes,
+              CONVERT(VARCHAR(36), s.app_msg_id) AS app_msg_id,
+              STUFF((SELECT N'، ' + f.name FROM dbo.sale_lines l JOIN dbo.fabrics f ON f.id = l.fabric_id
+                      WHERE l.sale_id = s.id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS fabric_names,
+              (SELECT l.id, l.fabric_id, f.name AS fabric_name, f.sku, t.name AS type_name,
+                      l.qty, l.unit_price, l.unit_cost, l.revenue, l.cost, l.profit
+                 FROM dbo.sale_lines l
+                 JOIN dbo.fabrics f ON f.id = l.fabric_id
+                 LEFT JOIN dbo.fabric_types t ON t.id = f.type_id
+                WHERE l.sale_id = s.id
+                ORDER BY l.id
+                FOR JSON PATH) AS lines_json
+         FROM dbo.sales s
+         LEFT JOIN dbo.customers c ON c.id = s.customer_id
+         LEFT JOIN dbo.sales ro ON ro.id = s.reversal_of_id
+         LEFT JOIN dbo.sales rb ON rb.id = s.reversed_by_id`
+  ]
+})
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
 
 export async function migrate(db: Database): Promise<{ applied: number[] }> {
