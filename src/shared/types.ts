@@ -363,6 +363,7 @@ export interface Dashboard {
   lowStock: Fabric[]
   dueOrders: TailoringOrder[]
   openOrdersCount: number
+  pendingDeposits: { amount: number; remaining: number; orderCount: number }
   recent: TransactionRow[]
 }
 

@@ -496,7 +496,7 @@ const handlers: Record<string, Handler> = {
     from30.setDate(from30.getDate() - 29)
     const f30 = from30.toISOString().slice(0, 10)
     const month = { from: `${t.slice(0, 7)}-01`, to: t }
-    const [todaySum, monthSum, inventory, last30, lowStock, dueOrders, open, recent] = await Promise.all([
+    const [todaySum, monthSum, inventory, last30, lowStock, dueOrders, open, pendingDeposits, recent] = await Promise.all([
       s.reports.summary({ from: t, to: t }),
       s.reports.summary(month),
       s.reports.inventory(),
@@ -504,9 +504,10 @@ const handlers: Record<string, Handler> = {
       s.inventory.list({ lowStockOnly: true }),
       s.tailoring.due(3),
       s.tailoring.list({ status: 'OPEN', pageSize: 5 }),
+      s.reports.pendingDeposits(),
       s.reports.transactions({ page: 1, pageSize: 8 })
     ])
-    return { today: todaySum, month: monthSum, inventory, last30, lowStock, dueOrders, openOrdersCount: open.total, recent: recent.rows }
+    return { today: todaySum, month: monthSum, inventory, last30, lowStock, dueOrders, openOrdersCount: open.total, pendingDeposits, recent: recent.rows }
   },
   // export
   'export.report': async (a: ReportExportInput & { format: 'xlsx' | 'pdf' }) => {

@@ -56,6 +56,20 @@ export class ReportService {
     return buildSummary(from, to, r!)
   }
 
+  /** Deposits and payments held on tailoring orders until both delivered AND fully paid. */
+  async pendingDeposits(): Promise<{ amount: number; remaining: number; orderCount: number }> {
+    const r = await this.db.one<{ amount: number; remaining: number; orderCount: number }>(
+      `SELECT ISNULL(SUM(o.paid), 0) AS amount,
+              ISNULL(SUM(CASE WHEN o.remaining > 0 THEN o.remaining ELSE 0 END), 0) AS remaining,
+              COUNT(*) AS orderCount
+         FROM dbo.v_app_orders o
+        WHERE o.status <> 'CANCELLED'
+          AND NOT (o.status = 'DELIVERED' AND o.remaining <= 0)
+          AND o.paid > 0`
+    )
+    return r ?? { amount: 0, remaining: 0, orderCount: 0 }
+  }
+
   private bucketExpr(bucket: 'day' | 'week' | 'month' | 'year'): string {
     switch (bucket) {
       case 'day':
