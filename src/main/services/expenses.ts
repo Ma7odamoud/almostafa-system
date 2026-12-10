@@ -18,9 +18,20 @@ export class ExpenseService {
   async create(input: ExpenseInput): Promise<Expense> {
     const d = ExpenseInput.parse(input)
     const id = await this.db.tx(async (q) => {
+      if (d.appMsgId) {
+        const done = await q.one<{ id: number }>('SELECT id FROM dbo.expenses WHERE app_msg_id = @m', { m: d.appMsgId })
+        if (done) return done.id
+      }
       const cat = await q.one<{ id: number }>('SELECT id FROM dbo.expense_categories WHERE id=@id', { id: d.categoryId })
       if (!cat) throw new AppError('بند المصروف غير موجود')
-      const id = await insertRow(q, 'expenses', { category_id: d.categoryId, name: d.name, amount: d.amount, business_date: d.date, notes: d.notes })
+      const id = await insertRow(q, 'expenses', {
+        category_id: d.categoryId,
+        name: d.name,
+        amount: d.amount,
+        business_date: d.date,
+        notes: d.notes,
+        app_msg_id: d.appMsgId ?? null
+      })
       await audit(q, 'CREATE', 'expense', id, d)
       return id
     })

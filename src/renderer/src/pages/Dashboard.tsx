@@ -74,7 +74,14 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
       ) : !t ? (
         <Loading />
       ) : (
-        <div className={cx('grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5', dim)}>
+        <div className={cx('grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6', dim)}>
+          <Stat
+            label={`تحصيل ${span} (الفلوس الداخلة)`}
+            value={formatEGP(t.salesRevenue + t.customerPayments)}
+            tone="good"
+            icon={<Banknote className="size-4" />}
+            sub={`قماش ${formatEGP(t.salesRevenue)} · عربون ودفعات ${formatEGP(t.customerPayments)}`}
+          />
           <Stat label={`إيرادات ${span}`} value={formatEGP(t.totalRevenue)} icon={<Banknote className="size-4" />} sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`} />
           <Stat label="ربح بيع القماش" value={formatEGP(t.salesProfit)} tone="navy" icon={<ShoppingBag className="size-4" />} sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`} />
           <Stat label="ربح التفصيل" value={formatEGP(t.tailoringProfit)} tone="brand" icon={<Scissors className="size-4" />} sub={`${t.tailoringCount} بدلة مكتملة`} />
@@ -89,7 +96,14 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
         </div>
       )}
 
-      <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-5">
+      <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
+        <Stat
+          label="عربون قيد التسليم"
+          value={formatEGP(data.pendingDeposits.amount)}
+          tone="brand"
+          icon={<Scissors className="size-4" />}
+          sub={data.pendingDeposits.orderCount > 0 ? `على ${data.pendingDeposits.orderCount} طلب · متبقي ${formatEGP(data.pendingDeposits.remaining)}` : 'لا يوجد عربون معلق'}
+        />
         <Stat label="قيمة مخزون القماش (بالتكلفة)" value={formatEGP(data.inventory.totalValue)} icon={<Boxes className="size-4" />} sub={`${data.inventory.fabricCount} صنف`} />
         <Stat
           label="إجمالي الأمتار في المخزن"

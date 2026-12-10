@@ -270,7 +270,8 @@ export const ExpenseInput = z.object({
   name: reqText(150, 'بيان المصروف'),
   amount: positiveMoney,
   date,
-  notes: optText(1000)
+  notes: optText(1000),
+  appMsgId: z.string().uuid().nullish()
 })
 export type ExpenseInput = z.input<typeof ExpenseInput>
 
