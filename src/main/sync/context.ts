@@ -76,6 +76,14 @@ export class OpContext implements TxObserver {
     return a
   }
 
+  /** Clears recorded state when a transaction rolls back due to a deadlock and is retried. */
+  reset(): void {
+    this.allocations.length = 0
+    this.notices.length = 0
+    this.cursor = 0
+    this.txCount = 0
+  }
+
   async begin(q: Queryable): Promise<void> {
     this.txCount++
     // one operation = one transaction; anything else could save half an operation
