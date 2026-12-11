@@ -4,7 +4,7 @@ import { BarChart3, Cloud, Users, GitMerge, DatabaseBackup, Eye, History, Layout
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import logoImg from './assets/logo.png'
-import { api, useAsync } from './lib/api'
+import { api, notifyChanged, useAsync } from './lib/api'
 import { Button, Card, ErrorBox, Field, Input, Loading, cx, prefersReducedMotion, useAction } from './components/ui'
 import { Dashboard } from './pages/Dashboard'
 import type { CloudSettingsView } from './pages/CloudDb'
@@ -40,6 +40,7 @@ const NAV = [
 interface SyncLineStatus {
   pending: number
   conflict: number
+  lastPulledAt: string | null
   lastAttemptAt: string | null
   lastError: string | null
 }
@@ -47,11 +48,19 @@ interface SyncLineStatus {
 /** Shop computer: is everything in the cloud? Refreshes every 10 seconds. */
 function SyncLine({ initial }: { initial: NonNullable<AppStatus['sync']> }) {
   const [st, setSt] = useState<{ pending: number; conflict: number; online: boolean | null }>(initial)
+  const lastPullRef = useRef<string | null>(null)
   useEffect(() => {
     let alive = true
     const tick = () =>
       api<SyncLineStatus | null>('sync.status')
-        .then((r) => alive && r && setSt({ pending: r.pending, conflict: r.conflict, online: r.lastAttemptAt ? !r.lastError : null }))
+        .then((r) => {
+          if (!alive || !r) return
+          if (r.lastPulledAt && lastPullRef.current && r.lastPulledAt !== lastPullRef.current) {
+            notifyChanged()
+          }
+          if (r.lastPulledAt) lastPullRef.current = r.lastPulledAt
+          setSt({ pending: r.pending, conflict: r.conflict, online: r.lastAttemptAt ? !r.lastError : null })
+        })
         .catch(() => undefined)
     const t = setInterval(tick, 10_000)
     return () => {
@@ -98,7 +107,7 @@ function SplashScreen({ fading }: { fading: boolean }) {
 const SHOP_ONLY = new Set(['/backup'])
 
 export function App() {
-  const status = useAsync(() => api<AppStatus>('app.status'), [])
+  const status = useAsync(() => api<AppStatus>('app.status'), [], { listen: false })
   const location = useLocation()
   const navRef = useRef<HTMLElement>(null)
   const itemRefs = useRef<Record<string, HTMLAnchorElement | null>>({})

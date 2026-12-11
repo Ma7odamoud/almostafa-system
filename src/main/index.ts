@@ -507,22 +507,16 @@ const handlers: Record<string, Handler> = {
   'dashboard.get': async () => {
     const s = need()
     const t = today()
-    const from30 = new Date()
-    from30.setDate(from30.getDate() - 29)
-    const f30 = from30.toISOString().slice(0, 10)
     const month = { from: `${t.slice(0, 7)}-01`, to: t }
-    const [todaySum, monthSum, inventory, last30, lowStock, dueOrders, open, pendingDeposits, recent] = await Promise.all([
-      s.reports.summary({ from: t, to: t }),
+    const [monthSum, inventory, lowStock, dueOrders, openRow, pendingDeposits] = await Promise.all([
       s.reports.summary(month),
       s.reports.inventory(),
-      s.reports.series({ from: f30 > t ? t : f30, to: t, bucket: 'day' }),
       s.inventory.list({ lowStockOnly: true }),
       s.tailoring.due(3),
-      s.tailoring.list({ status: 'OPEN', pageSize: 5 }),
-      s.reports.pendingDeposits(),
-      s.reports.transactions({ page: 1, pageSize: 8 })
+      s.db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM dbo.tailoring_orders WHERE status IN ('PENDING', 'IN_PROGRESS')`),
+      s.reports.pendingDeposits()
     ])
-    return { today: todaySum, month: monthSum, inventory, last30, lowStock, dueOrders, openOrdersCount: open.total, pendingDeposits, recent: recent.rows }
+    return { month: monthSum, inventory, lowStock, dueOrders, openOrdersCount: openRow?.n ?? 0, pendingDeposits }
   },
   // export
   'export.report': async (a: ReportExportInput & { format: 'xlsx' | 'pdf' }) => {
