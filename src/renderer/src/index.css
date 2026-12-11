@@ -36,7 +36,12 @@ body,
 
 body {
   margin: 0;
-  background: var(--color-ink-50);
+  background-color: #f6f7fb;
+  background-image:
+    radial-gradient(960px circle at 8% 0%, rgba(195, 154, 63, 0.1) 0%, transparent 52%),
+    radial-gradient(920px circle at 92% 100%, rgba(31, 58, 95, 0.09) 0%, transparent 56%),
+    linear-gradient(155deg, #fbfaf7 0%, #f4f6fa 52%, #edf1f8 100%);
+  background-attachment: fixed;
   color: var(--color-ink-800);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -56,19 +61,74 @@ input[type='date'] {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-ink-200);
-  border-radius: 8px;
+  background: rgba(179, 191, 210, 0.7);
+  border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--color-ink-300);
+  background-color: rgba(128, 144, 170, 0.85);
 }
 
+/* ------------------------------------------------------------------ Navy Sidebar & Frosted Glass Surfaces */
+.sidebar-navy {
+  background:
+    radial-gradient(280px circle at 50% 0%, rgba(195, 154, 63, 0.14) 0%, transparent 65%),
+    linear-gradient(180deg, #0b182b 0%, #12243d 52%, #0c1a2e 100%);
+  box-shadow: -6px 0 30px -14px rgba(12, 26, 46, 0.45);
+}
+
+.sidebar-active-pill {
+  background: linear-gradient(90deg, rgba(195, 154, 63, 0.12) 0%, rgba(195, 154, 63, 0.24) 100%);
+  box-shadow:
+    inset -3px 0 0 var(--color-brand-500),
+    0 4px 18px -6px rgba(195, 154, 63, 0.35);
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1), height 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease-out;
+  will-change: transform;
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(213, 220, 232, 0.78);
+  border-radius: 22px;
+  box-shadow: 0 10px 28px -16px rgba(15, 26, 43, 0.12), 0 1px 2px rgba(15, 26, 43, 0.04);
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 220ms ease-out, border-color 220ms ease-out;
+}
+
+.glass-stat {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.72) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(213, 220, 232, 0.82);
+  border-radius: 22px;
+  box-shadow: 0 10px 26px -16px rgba(15, 26, 43, 0.13), 0 1px 2px rgba(15, 26, 43, 0.04);
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 220ms ease-out, border-color 220ms ease-out;
+  will-change: transform;
+}
+.glass-stat:hover {
+  transform: translateY(-3px);
+  border-color: rgba(195, 154, 63, 0.42);
+  box-shadow: 0 18px 34px -18px rgba(15, 26, 43, 0.2), 0 4px 10px -4px rgba(195, 154, 63, 0.12);
+}
+
+.btn-lux {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease-out, border-color 180ms ease-out, box-shadow 180ms ease-out;
+  will-change: transform;
+}
+.btn-lux:hover:not(:disabled) {
+  box-shadow: 0 6px 16px -8px rgba(15, 26, 43, 0.24);
+}
+.btn-lux:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* ------------------------------------------------------------------ Tables */
 .tbl {
   width: 100%;
   border-collapse: separate;
@@ -78,31 +138,121 @@ input[type='date'] {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--color-ink-50);
+  background: rgba(244, 246, 250, 0.92);
   color: var(--color-ink-500);
   font-weight: 600;
   font-size: 12px;
   text-align: right;
-  padding: 9px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--color-ink-200);
   white-space: nowrap;
 }
 .tbl td {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--color-ink-100);
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(233, 237, 244, 0.85);
   vertical-align: middle;
 }
+.tbl tbody tr {
+  animation: row-enter 260ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.tbl tbody tr:nth-child(1) { animation-delay: 20ms; }
+.tbl tbody tr:nth-child(2) { animation-delay: 45ms; }
+.tbl tbody tr:nth-child(3) { animation-delay: 70ms; }
+.tbl tbody tr:nth-child(4) { animation-delay: 95ms; }
+.tbl tbody tr:nth-child(5) { animation-delay: 120ms; }
+.tbl tbody tr:nth-child(6) { animation-delay: 145ms; }
+.tbl tbody tr:nth-child(7) { animation-delay: 170ms; }
+.tbl tbody tr:nth-child(8) { animation-delay: 195ms; }
+.tbl tbody tr:nth-child(n + 9) { animation-delay: 210ms; }
+
 .tbl tbody tr:hover td {
-  background: #f8fafc;
+  background: rgba(244, 246, 250, 0.72);
 }
 .tbl tbody tr.clickable {
   cursor: pointer;
 }
 .tbl tfoot td {
-  background: var(--color-ink-50);
+  background: rgba(244, 246, 250, 0.9);
   font-weight: 700;
   border-top: 1px solid var(--color-ink-200);
-  padding: 9px 12px;
+  padding: 10px 14px;
+}
+
+/* ------------------------------------------------------------------ Animations (transform & opacity only) */
+@keyframes greeting-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.greeting-in {
+  animation: greeting-in 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes card-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.card-stagger-in {
+  animation: card-stagger-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--stagger, 0) * 55ms);
+}
+
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.page-enter {
+  animation: page-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modal-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.modal-backdrop-in {
+  animation: modal-backdrop-in 200ms ease-out both;
+}
+
+@keyframes modal-panel-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.modal-panel-in {
+  animation: modal-panel-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes toast-in {
@@ -116,7 +266,27 @@ input[type='date'] {
   }
 }
 .toast-in {
-  animation: toast-in 0.18s ease-out;
+  animation: toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes splash-logo-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.splash-screen {
+  background:
+    radial-gradient(560px circle at 50% 42%, rgba(195, 154, 63, 0.18) 0%, transparent 62%),
+    linear-gradient(160deg, #091425 0%, #12243d 52%, #0c1a2e 100%);
+  transition: opacity 280ms ease-out;
+}
+.splash-logo-in {
+  animation: splash-logo-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* fixed-width numeric cells: long numbers never push the layout, full value in the tooltip */
@@ -124,4 +294,19 @@ input[type='date'] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Respect system Reduce Motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .glass-stat:hover,
+  .btn-lux:active:not(:disabled) {
+    transform: none !important;
+  }
 }

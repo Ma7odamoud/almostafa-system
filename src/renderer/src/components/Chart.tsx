@@ -2,6 +2,7 @@ import ReactECharts from 'echarts-for-react'
 import type { SeriesPoint } from '@shared/types'
 import { egpPlain } from '@shared/money'
 import { formatDateAr, monthLabelAr } from '@shared/dates'
+import { prefersReducedMotion } from './ui'
 
 const C = {
   sales: '#1f3a5f',
@@ -23,7 +24,11 @@ export function bucketLabel(b: string, bucket: 'day' | 'week' | 'month' | 'year'
 /** Stacked revenue bars (fabric / tailoring) + expenses + net-profit line. Values in EGP. */
 export function FinanceChart({ data, bucket, height = 300 }: { data: SeriesPoint[]; bucket: 'day' | 'week' | 'month' | 'year'; height?: number }) {
   const toEgp = (p: number) => p / 100
+  const animate = !prefersReducedMotion()
   const option = {
+    animation: animate,
+    animationDuration: 700,
+    animationEasing: 'cubicOut',
     textStyle: { fontFamily: 'Cairo, Segoe UI, sans-serif', color: C.text },
     grid: { left: 12, right: 12, top: 36, bottom: 8, containLabel: true },
     legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 12, textStyle: { color: C.text } },
@@ -61,7 +66,11 @@ export function FinanceChart({ data, bucket, height = 300 }: { data: SeriesPoint
 
 export function DonutChart({ items, height = 260 }: { items: { name: string; value: number }[]; height?: number }) {
   const palette = ['#1f3a5f', '#c39a3f', '#d4574e', '#2a9d6f', '#6b7fa3', '#9b6bb3', '#e08b3d', '#4aa3b5']
+  const animate = !prefersReducedMotion()
   const option = {
+    animation: animate,
+    animationDuration: 700,
+    animationEasing: 'cubicOut',
     textStyle: { fontFamily: 'Cairo, Segoe UI, sans-serif' },
     tooltip: {
       trigger: 'item',

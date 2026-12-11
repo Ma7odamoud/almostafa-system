@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
-import { NavLink, Route, Routes } from 'react-router-dom'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { BarChart3, Cloud, Users, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
+import logoImg from './assets/logo.png'
 import { api, useAsync } from './lib/api'
-import { Button, Card, ErrorBox, Field, Input, Loading, cx, useAction } from './components/ui'
+import { Button, Card, ErrorBox, Field, Input, cx, prefersReducedMotion, useAction } from './components/ui'
 import { Dashboard } from './pages/Dashboard'
 import { Inventory } from './pages/Inventory'
 import { Sales } from './pages/Sales'
@@ -77,40 +78,101 @@ function SyncLine({ initial }: { initial: NonNullable<AppStatus['sync']> }) {
   )
 }
 
+/** Short luxury splash screen shown on startup (under 1.3s once ready, skipped when reduce-motion is enabled). */
+function SplashScreen({ fading }: { fading: boolean }) {
+  return (
+    <div className={cx('splash-screen fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 select-none', fading ? 'pointer-events-none opacity-0' : 'opacity-100')}>
+      <div className="splash-logo-in flex flex-col items-center gap-4">
+        <img src={logoImg} alt="المصطفى" className="h-auto w-56 max-w-[60vw] object-contain drop-shadow-[0_12px_28px_rgba(195,154,63,0.28)]" />
+        <div className="h-[1px] w-28 bg-gradient-to-r from-transparent via-brand-500/70 to-transparent" />
+        <div className="text-xs font-medium tracking-wide text-white/60">نظام إدارة الأقمشة والتفصيل</div>
+      </div>
+    </div>
+  )
+}
+
 /** Screens that belong to the shop computer only (its own SQL Server). */
 const SHOP_ONLY = new Set(['/backup'])
 
 export function App() {
   const status = useAsync(() => api<AppStatus>('app.status'), [])
-  if (status.loading && !status.data) return <Loading />
-  if (!status.data?.connected) return <ConnectScreen status={status.data} onDone={status.reload} />
+  const location = useLocation()
+  const navRef = useRef<HTMLElement>(null)
+  const itemRefs = useRef<Record<string, HTMLAnchorElement | null>>({})
+  const [indicator, setIndicator] = useState<{ top: number; height: number } | null>(null)
+  const [splashMinDone, setSplashMinDone] = useState(() => prefersReducedMotion())
+  const [splashVisible, setSplashVisible] = useState(() => !prefersReducedMotion())
+  const [splashFading, setSplashFading] = useState(false)
+
+  useEffect(() => {
+    if (prefersReducedMotion()) return
+    const t = setTimeout(() => setSplashMinDone(true), 850)
+    return () => clearTimeout(t)
+  }, [])
+
+  const ready = !(status.loading && !status.data)
+  useEffect(() => {
+    if (!splashVisible || !splashMinDone || !ready) return
+    setSplashFading(true)
+    const t = setTimeout(() => setSplashVisible(false), 280)
+    return () => clearTimeout(t)
+  }, [splashVisible, splashMinDone, ready])
+
+  const measureNav = useCallback(() => {
+    const nav = navRef.current
+    const el = itemRefs.current[location.pathname]
+    if (!nav || !el) return
+    setIndicator({ top: el.offsetTop, height: el.offsetHeight })
+  }, [location.pathname])
+
+  useLayoutEffect(() => {
+    measureNav()
+  }, [measureNav, status.data?.connected, status.data?.mode])
+
+  if (!ready) return <SplashScreen fading={false} />
+  if (!status.data?.connected) {
+    return (
+      <>
+        {splashVisible && <SplashScreen fading={splashFading} />}
+        <ConnectScreen status={status.data} onDone={status.reload} />
+      </>
+    )
+  }
   const s = status.data
+  const navItems = NAV.filter((n) => (s.mode === 'local' || !SHOP_ONLY.has(n.to)) && (n.to !== '/sync-conflicts' || s.mode === 'cloud' || !!s.sync))
   return (
     <div className="flex h-full">
-      <aside className="flex w-60 shrink-0 flex-col bg-navy-900 text-white">
-        <div className="flex items-center gap-3 px-5 pb-5 pt-6">
-          <div className="grid size-10 place-items-center rounded-xl bg-brand-500 text-navy-900">
-            <Scissors className="size-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="truncate text-[15px] font-bold">{s.shopName}</div>
-            <div className="text-xs text-white/50">إدارة الأقمشة والتفصيل</div>
-          </div>
+      {splashVisible && <SplashScreen fading={splashFading} />}
+      <aside className="sidebar-navy flex w-64 shrink-0 flex-col text-white">
+        <div className="flex flex-col items-center px-5 pb-4 pt-5">
+          <img src={logoImg} alt={s.shopName} className="h-auto w-36 object-contain drop-shadow-[0_6px_16px_rgba(195,154,63,0.22)]" />
+          <div className="mt-2.5 h-[1px] w-24 bg-gradient-to-r from-transparent via-brand-500/50 to-transparent" />
+          <div className="mt-1.5 text-[11px] font-medium text-white/55">إدارة الأقمشة والتفصيل</div>
         </div>
-        <nav className="flex flex-1 flex-col gap-0.5 px-3">
-          {NAV.filter((n) => (s.mode === 'local' || !SHOP_ONLY.has(n.to)) && (n.to !== '/sync-conflicts' || s.mode === 'cloud' || !!s.sync)).map((n) => (
+        <nav ref={navRef} className="relative flex flex-1 flex-col gap-0.5 overflow-y-auto px-3">
+          {indicator && (
+            <span
+              aria-hidden="true"
+              className="sidebar-active-pill pointer-events-none absolute inset-x-3 top-0 rounded-xl"
+              style={{ height: indicator.height, transform: `translateY(${indicator.top}px)` }}
+            />
+          )}
+          {navItems.map((n) => (
             <NavLink
               key={n.to}
+              ref={(el) => {
+                itemRefs.current[n.to] = el
+              }}
               to={n.to}
               end={n.to === '/'}
               className={({ isActive }) =>
                 cx(
-                  'flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] font-semibold transition-colors',
-                  isActive ? 'bg-white/10 text-white shadow-[inset_-3px_0_0_var(--color-brand-500)]' : 'text-white/60 hover:bg-white/5 hover:text-white'
+                  'relative z-10 flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] font-semibold transition-colors duration-200',
+                  isActive ? 'text-white' : 'text-white/65 hover:bg-white/5 hover:text-white'
                 )
               }
             >
-              <n.icon className="size-[18px]" />
+              <n.icon className="size-[18px] shrink-0" />
               {n.label}
               {n.to === '/sync-conflicts' && !!s.sync?.conflict && (
                 <span className="ms-auto grid min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] text-white">{s.sync.conflict}</span>
@@ -118,7 +180,7 @@ export function App() {
             </NavLink>
           ))}
         </nav>
-        <div className="border-t border-white/10 px-5 py-4 text-xs text-white/50">
+        <div className="border-t border-white/10 px-5 py-4 text-xs text-white/55">
           <div>{formatDateAr(today(), true)}</div>
           <div className="mt-1 flex items-center gap-1.5">
             <span className="size-2 rounded-full bg-emerald-400" />
@@ -132,12 +194,12 @@ export function App() {
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
         {s.viewOnly && (
-          <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-7 py-2 text-[13px] font-semibold text-amber-800">
+          <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50/90 px-7 py-2 text-[13px] font-semibold text-amber-800 backdrop-blur-sm">
             <Eye className="size-4" />
             جهاز البيت — للعرض بس. الأرقام دي من السحابة، وبتتحدث مع كل رفع من جهاز المحل. التسجيل من جهاز المحل.
           </div>
         )}
-        <div className="mx-auto max-w-[1500px] px-7 py-6">
+        <div key={location.pathname} className="page-enter mx-auto max-w-[1500px] px-7 py-6">
           <Routes>
             <Route path="/" element={<Dashboard weekStart={s.weekStart} />} />
             <Route path="/inventory" element={<Inventory />} />

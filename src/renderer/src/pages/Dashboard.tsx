@@ -6,7 +6,7 @@ import { formatEGP, formatMeters } from '@shared/money'
 import { addDays, formatDateAr, today, type DateRange, type PeriodKind } from '@shared/dates'
 import { api, useAsync } from '../lib/api'
 import { STATUS_LABEL, STATUS_TONE, TX_TYPE_LABEL, TX_TYPE_TONE } from '../lib/labels'
-import { Badge, Button, Card, Empty, ErrorBox, Loading, Meters, Money, PageHeader, Stat, Tabs, cx } from '../components/ui'
+import { Badge, Button, Card, Empty, ErrorBox, Loading, Meters, Money, PageHeader, Stat, Tabs, AnimatedNumber, cx } from '../components/ui'
 import { FinanceChart } from '../components/Chart'
 import { PERIOD_TABS, PeriodInputs, autoBucket, resolvePeriod } from '../components/Period'
 
@@ -49,6 +49,13 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
   const m = data.month
   return (
     <>
+      <div className="greeting-in mb-4 flex items-center gap-3">
+        <span aria-hidden="true" className="h-8 w-1 rounded-full bg-gradient-to-b from-brand-500 to-brand-300" />
+        <div className="text-[26px] font-bold tracking-tight text-navy-900">
+          تعظيم سلام للمعلم يوسف
+        </div>
+      </div>
+
       <PageHeader title="لوحة التحكم" subtitle={`ملخص ${span} — ${rangeText}`} />
 
       <Card className="mb-4">
@@ -77,41 +84,97 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className={cx('contents', dim)}>
             <Stat
+              staggerIndex={0}
               label={`تحصيل ${span} (الفلوس الداخلة)`}
-              value={formatEGP(t.salesRevenue + t.customerPayments)}
+              value={<AnimatedNumber value={t.salesRevenue + t.customerPayments} format={formatEGP} />}
               tone="good"
               icon={<Banknote className="size-4" />}
               sub={`قماش ${formatEGP(t.salesRevenue)} · عربون ودفعات ${formatEGP(t.customerPayments)}`}
             />
-            <Stat label={`إيرادات ${span}`} value={formatEGP(t.totalRevenue)} icon={<Banknote className="size-4" />} sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`} />
-            <Stat label={`مصروفات ${span}`} value={formatEGP(t.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${t.expensesCount} مصروف`} />
             <Stat
+              staggerIndex={1}
+              label={`إيرادات ${span}`}
+              value={<AnimatedNumber value={t.totalRevenue} format={formatEGP} />}
+              icon={<Banknote className="size-4" />}
+              sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`}
+            />
+            <Stat
+              staggerIndex={2}
+              label={`مصروفات ${span}`}
+              value={<AnimatedNumber value={t.expenses} format={formatEGP} />}
+              tone="bad"
+              icon={<Wallet className="size-4" />}
+              sub={`${t.expensesCount} مصروف`}
+            />
+            <Stat
+              staggerIndex={3}
               label={`صافي ربح ${span}`}
-              value={formatEGP(t.netProfit)}
+              value={<AnimatedNumber value={t.netProfit} format={formatEGP} />}
               tone={t.netProfit >= 0 ? 'good' : 'bad'}
               icon={<TrendingUp className="size-4" />}
               sub={t.inventoryAdjustments ? `يشمل تسويات جرد ${formatEGP(t.inventoryAdjustments)}` : 'قماش + تفصيل − مصروفات'}
             />
-            <Stat label="ربح بيع القماش" value={formatEGP(t.salesProfit)} tone="navy" icon={<ShoppingBag className="size-4" />} sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`} />
-            <Stat label="ربح التفصيل" value={formatEGP(t.tailoringProfit)} tone="brand" icon={<Scissors className="size-4" />} sub={`${t.tailoringCount} بدلة مكتملة`} />
+            <Stat
+              staggerIndex={4}
+              label="ربح بيع القماش"
+              value={<AnimatedNumber value={t.salesProfit} format={formatEGP} />}
+              tone="navy"
+              icon={<ShoppingBag className="size-4" />}
+              sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`}
+            />
+            <Stat
+              staggerIndex={5}
+              label="ربح التفصيل"
+              value={<AnimatedNumber value={t.tailoringProfit} format={formatEGP} />}
+              tone="brand"
+              icon={<Scissors className="size-4" />}
+              sub={`${t.tailoringCount} بدلة مكتملة`}
+            />
           </div>
           <Stat
+            staggerIndex={6}
             label="عربون قيد التسليم"
-            value={formatEGP(data.pendingDeposits.amount)}
+            value={<AnimatedNumber value={data.pendingDeposits.amount} format={formatEGP} />}
             tone="brand"
             icon={<Scissors className="size-4" />}
             sub={data.pendingDeposits.orderCount > 0 ? `على ${data.pendingDeposits.orderCount} طلب · متبقي ${formatEGP(data.pendingDeposits.remaining)}` : 'لا يوجد عربون معلق'}
           />
-          <Stat label="قيمة مخزون القماش (بالتكلفة)" value={formatEGP(data.inventory.totalValue)} icon={<Boxes className="size-4" />} sub={`${data.inventory.fabricCount} صنف`} />
           <Stat
+            staggerIndex={7}
+            label="قيمة مخزون القماش (بالتكلفة)"
+            value={<AnimatedNumber value={data.inventory.totalValue} format={formatEGP} />}
+            icon={<Boxes className="size-4" />}
+            sub={`${data.inventory.fabricCount} صنف`}
+          />
+          <Stat
+            staggerIndex={8}
             label="إجمالي الأمتار في المخزن"
-            value={formatMeters(data.inventory.totalQty)}
+            value={<AnimatedNumber value={data.inventory.totalQty} format={formatMeters} />}
             icon={<Layers className="size-4" />}
             sub={data.inventory.reservedQty ? `منها ${formatMeters(data.inventory.reservedQty)} محجوزة للتفصيل` : 'لا توجد كميات محجوزة'}
           />
-          <Stat label="إيرادات الشهر الحالي" value={formatEGP(m.totalRevenue)} sub={`من ${formatDateAr(m.from)}`} />
-          <Stat label="مصروفات الشهر الحالي" value={formatEGP(m.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`} />
-          <Stat label="صافي ربح الشهر الحالي" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} icon={<TrendingUp className="size-4" />} sub="إيرادات الشهر − التكاليف − المصروفات" />
+          <Stat
+            staggerIndex={9}
+            label="إيرادات الشهر الحالي"
+            value={<AnimatedNumber value={m.totalRevenue} format={formatEGP} />}
+            sub={`من ${formatDateAr(m.from)}`}
+          />
+          <Stat
+            staggerIndex={10}
+            label="مصروفات الشهر الحالي"
+            value={<AnimatedNumber value={m.expenses} format={formatEGP} />}
+            tone="bad"
+            icon={<Wallet className="size-4" />}
+            sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`}
+          />
+          <Stat
+            staggerIndex={11}
+            label="صافي ربح الشهر الحالي"
+            value={<AnimatedNumber value={m.netProfit} format={formatEGP} />}
+            tone={m.netProfit >= 0 ? 'good' : 'bad'}
+            icon={<TrendingUp className="size-4" />}
+            sub="إيرادات الشهر − التكاليف − المصروفات"
+          />
         </div>
       )}
 

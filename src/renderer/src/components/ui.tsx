@@ -18,17 +18,17 @@ export function Button({
   const v: Record<BtnVariant, string> = {
     primary: 'bg-navy-600 text-white hover:bg-navy-700 border-navy-600',
     brand: 'bg-brand-500 text-white hover:bg-brand-600 border-brand-500',
-    secondary: 'bg-white text-ink-700 hover:bg-ink-50 border-ink-200',
-    ghost: 'bg-transparent text-ink-600 hover:bg-ink-100 border-transparent',
-    danger: 'bg-white text-red-600 hover:bg-red-50 border-red-200'
+    secondary: 'bg-white/85 text-ink-700 hover:bg-white border-ink-200/90',
+    ghost: 'bg-transparent text-ink-600 hover:bg-ink-100/80 border-transparent',
+    danger: 'bg-white/90 text-red-600 hover:bg-red-50 border-red-200'
   }
   return (
     <button
       {...p}
       disabled={p.disabled || loading}
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 rounded-lg border font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer',
-        size === 'sm' ? 'h-8 px-3 text-[13px]' : 'h-10 px-4 text-sm',
+        'btn-lux inline-flex items-center justify-center gap-1.5 rounded-full border font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer',
+        size === 'sm' ? 'h-8 px-3.5 text-[13px]' : 'h-10 px-5 text-sm',
         v[variant],
         className
       )}
@@ -87,14 +87,14 @@ export function Textarea({ className, ...p }: TextareaHTMLAttributes<HTMLTextAre
 // ---------------------------------------------------------------- layout pieces
 export function Card({ title, actions, children, className, pad = true }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; pad?: boolean }) {
   return (
-    <section className={cx('rounded-xl border border-ink-200 bg-white shadow-[0_1px_2px_rgba(16,24,40,.04)]', className)}>
+    <section className={cx('glass-card', className)}>
       {(title || actions) && (
-        <header className="flex items-center justify-between gap-3 border-b border-ink-100 px-4 py-3">
+        <header className="flex items-center justify-between gap-3 border-b border-ink-100/80 px-5 py-3.5">
           <h3 className="text-[15px] font-bold text-ink-800">{title}</h3>
           <div className="flex items-center gap-2">{actions}</div>
         </header>
       )}
-      <div className={pad ? 'p-4' : 'overflow-x-auto'}>{children}</div>
+      <div className={pad ? 'p-5' : 'overflow-x-auto'}>{children}</div>
     </section>
   )
 }
@@ -111,18 +111,62 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   )
 }
 
+export function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+/** Smoothly counts up a numeric value from 0 to target in ~700ms while preserving exact currency/meter formatting. */
+export function AnimatedNumber({ value, format, duration = 700 }: { value: number; format: (n: number) => string; duration?: number }) {
+  const [shown, setShown] = useState<number>(() => (prefersReducedMotion() ? value : 0))
+  const prevRef = useRef<number>(prefersReducedMotion() ? value : 0)
+
+  useEffect(() => {
+    if (prefersReducedMotion()) {
+      prevRef.current = value
+      setShown(value)
+      return
+    }
+    const from = prevRef.current
+    const to = value
+    if (from === to) {
+      setShown(to)
+      return
+    }
+    let raf = 0
+    const start = performance.now()
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / duration)
+      const eased = 1 - Math.pow(1 - t, 3)
+      const cur = Math.round(from + (to - from) * eased)
+      setShown(cur)
+      if (t < 1) {
+        raf = requestAnimationFrame(step)
+      } else {
+        prevRef.current = to
+        setShown(to)
+      }
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [value, duration])
+
+  return <>{format(shown)}</>
+}
+
 export function Stat({
   label,
   value,
   sub,
   tone = 'default',
-  icon
+  icon,
+  staggerIndex
 }: {
   label: string
   value: ReactNode
   sub?: ReactNode
   tone?: 'default' | 'good' | 'bad' | 'brand' | 'navy'
   icon?: ReactNode
+  staggerIndex?: number
 }) {
   const tones = {
     default: 'text-ink-900',
@@ -132,12 +176,15 @@ export function Stat({
     navy: 'text-navy-600'
   }
   return (
-    <div className="min-w-0 overflow-hidden rounded-xl border border-ink-200 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,.04)]">
+    <div
+      className={cx('glass-stat min-w-0 overflow-hidden p-5', staggerIndex !== undefined && 'card-stagger-in')}
+      style={staggerIndex !== undefined ? ({ '--stagger': staggerIndex } as React.CSSProperties) : undefined}
+    >
       <div className="flex items-start justify-between gap-2 text-[13px] font-semibold text-ink-500">
         <span className="min-w-0 leading-snug">{label}</span>
-        {icon && <span className="mt-0.5 shrink-0 text-ink-300">{icon}</span>}
+        {icon && <span className="mt-0.5 shrink-0 text-brand-500/80">{icon}</span>}
       </div>
-      <div className={cx('mt-2.5 text-[20px] xl:text-[22px] font-bold leading-tight num text-right break-words', tones[tone])}>{value}</div>
+      <div className={cx('mt-2.5 text-[21px] xl:text-[23px] font-bold leading-tight num text-right break-words', tones[tone])}>{value}</div>
       {sub && <div className="mt-1.5 text-xs leading-relaxed text-ink-400 break-words">{sub}</div>}
     </div>
   )
@@ -145,7 +192,7 @@ export function Stat({
 
 export function Badge({ children, tone = 'gray' }: { children: ReactNode; tone?: 'gray' | 'green' | 'red' | 'amber' | 'blue' | 'navy' | 'brand' }) {
   const t = {
-    gray: 'bg-ink-100 text-ink-600',
+    gray: 'bg-ink-100/90 text-ink-600',
     green: 'bg-emerald-50 text-emerald-700 ring-emerald-600/15',
     red: 'bg-red-50 text-red-700 ring-red-600/15',
     amber: 'bg-amber-50 text-amber-700 ring-amber-600/20',
@@ -153,7 +200,7 @@ export function Badge({ children, tone = 'gray' }: { children: ReactNode; tone?:
     navy: 'bg-navy-600/10 text-navy-700',
     brand: 'bg-brand-50 text-brand-700 ring-brand-600/20'
   }
-  return <span className={cx('inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ring-1 ring-transparent whitespace-nowrap', t[tone])}>{children}</span>
+  return <span className={cx('inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-transparent whitespace-nowrap', t[tone])}>{children}</span>
 }
 
 export function Money({ v, colored = false, className }: { v: number | null | undefined; colored?: boolean; className?: string }) {
@@ -179,7 +226,7 @@ export function Loading() {
 
 export function ErrorBox({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+    <div className="flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50/90 p-3.5 text-sm text-red-700">
       <XCircle className="mt-0.5 size-4 shrink-0" />
       <div>{children}</div>
     </div>
@@ -188,7 +235,7 @@ export function ErrorBox({ children }: { children: ReactNode }) {
 
 export function Notice({ children, tone = 'info' }: { children: ReactNode; tone?: 'info' | 'warn' }) {
   return (
-    <div className={cx('flex items-start gap-2 rounded-lg border p-3 text-[13px]', tone === 'warn' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-sky-200 bg-sky-50 text-sky-800')}>
+    <div className={cx('flex items-start gap-2 rounded-2xl border p-3.5 text-[13px]', tone === 'warn' ? 'border-amber-200 bg-amber-50/90 text-amber-800' : 'border-sky-200 bg-sky-50/90 text-sky-800')}>
       <AlertTriangle className="mt-0.5 size-4 shrink-0" />
       <div>{children}</div>
     </div>
@@ -196,13 +243,48 @@ export function Notice({ children, tone = 'info' }: { children: ReactNode; tone?
 }
 
 export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: T) => void; items: { value: T; label: ReactNode }[] }) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const [pill, setPill] = useState<{ left: number; width: number } | null>(null)
+
+  const measure = useCallback(() => {
+    const wrap = wrapRef.current
+    const el = btnRefs.current[value]
+    if (!wrap || !el) return
+    const wr = wrap.getBoundingClientRect()
+    const er = el.getBoundingClientRect()
+    setPill({ left: er.left - wr.left, width: er.width })
+  }, [value])
+
+  useEffect(() => {
+    measure()
+    if (typeof ResizeObserver === 'undefined' || !wrapRef.current) return
+    const ro = new ResizeObserver(measure)
+    ro.observe(wrapRef.current)
+    return () => ro.disconnect()
+  }, [measure, items.length])
+
   return (
-    <div className="inline-flex rounded-lg border border-ink-200 bg-white p-1">
+    <div ref={wrapRef} className="relative inline-flex rounded-full border border-ink-200/85 bg-white/80 p-1 shadow-[inset_0_1px_2px_rgba(15,26,43,0.04)]">
+      {pill && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-navy-600 shadow-[0_4px_12px_-4px_rgba(15,26,43,0.45)] transition-[transform,width] duration-250 ease-out"
+          style={{ width: pill.width, transform: `translateX(${pill.left}px)` }}
+        />
+      )}
       {items.map((i) => (
         <button
           key={i.value}
+          ref={(el) => {
+            btnRefs.current[i.value] = el
+          }}
+          type="button"
           onClick={() => onChange(i.value)}
-          className={cx('rounded-md px-3 py-1.5 text-[13px] font-semibold transition-colors cursor-pointer', value === i.value ? 'bg-navy-600 text-white' : 'text-ink-500 hover:bg-ink-50')}
+          className={cx(
+            'relative z-10 rounded-full px-4 py-1.5 text-[13px] font-semibold transition-colors duration-200 cursor-pointer',
+            value === i.value ? 'text-white' : 'text-ink-500 hover:text-ink-800'
+          )}
         >
           {i.label}
         </button>
@@ -241,16 +323,16 @@ export function Modal({ open, onClose, title, children, footer, width = 'max-w-2
   }, [open, onClose])
   if (!open) return null
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-ink-900/40 p-6 pt-[6vh]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={cx('w-full rounded-2xl bg-white shadow-2xl', width)}>
-        <div className="flex items-center justify-between border-b border-ink-100 px-5 py-4">
+    <div className="modal-backdrop-in fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-ink-900/40 p-6 pt-[6vh] backdrop-blur-[4px]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={cx('modal-panel-in w-full rounded-[24px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md', width)}>
+        <div className="flex items-center justify-between border-b border-ink-100 px-6 py-4">
           <h2 className="text-lg font-bold text-ink-900">{title}</h2>
-          <button onClick={onClose} className="rounded-md p-1 text-ink-400 hover:bg-ink-100 cursor-pointer" aria-label="إغلاق">
+          <button onClick={onClose} className="rounded-full p-1.5 text-ink-400 transition-colors hover:bg-ink-100 hover:text-ink-700 cursor-pointer" aria-label="إغلاق">
             <X className="size-5" />
           </button>
         </div>
-        <div className="max-h-[72vh] overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 border-t border-ink-100 px-5 py-3">{footer}</div>}
+        <div className="max-h-[72vh] overflow-y-auto px-6 py-4">{children}</div>
+        {footer && <div className="flex items-center justify-end gap-2 border-t border-ink-100 px-6 py-3.5">{footer}</div>}
       </div>
     </div>
   )
