@@ -74,47 +74,46 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
       ) : !t ? (
         <Loading />
       ) : (
-        <div className={cx('grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6', dim)}>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className={cx('contents', dim)}>
+            <Stat
+              label={`تحصيل ${span} (الفلوس الداخلة)`}
+              value={formatEGP(t.salesRevenue + t.customerPayments)}
+              tone="good"
+              icon={<Banknote className="size-4" />}
+              sub={`قماش ${formatEGP(t.salesRevenue)} · عربون ودفعات ${formatEGP(t.customerPayments)}`}
+            />
+            <Stat label={`إيرادات ${span}`} value={formatEGP(t.totalRevenue)} icon={<Banknote className="size-4" />} sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`} />
+            <Stat label={`مصروفات ${span}`} value={formatEGP(t.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${t.expensesCount} مصروف`} />
+            <Stat
+              label={`صافي ربح ${span}`}
+              value={formatEGP(t.netProfit)}
+              tone={t.netProfit >= 0 ? 'good' : 'bad'}
+              icon={<TrendingUp className="size-4" />}
+              sub={t.inventoryAdjustments ? `يشمل تسويات جرد ${formatEGP(t.inventoryAdjustments)}` : 'قماش + تفصيل − مصروفات'}
+            />
+            <Stat label="ربح بيع القماش" value={formatEGP(t.salesProfit)} tone="navy" icon={<ShoppingBag className="size-4" />} sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`} />
+            <Stat label="ربح التفصيل" value={formatEGP(t.tailoringProfit)} tone="brand" icon={<Scissors className="size-4" />} sub={`${t.tailoringCount} بدلة مكتملة`} />
+          </div>
           <Stat
-            label={`تحصيل ${span} (الفلوس الداخلة)`}
-            value={formatEGP(t.salesRevenue + t.customerPayments)}
-            tone="good"
-            icon={<Banknote className="size-4" />}
-            sub={`قماش ${formatEGP(t.salesRevenue)} · عربون ودفعات ${formatEGP(t.customerPayments)}`}
+            label="عربون قيد التسليم"
+            value={formatEGP(data.pendingDeposits.amount)}
+            tone="brand"
+            icon={<Scissors className="size-4" />}
+            sub={data.pendingDeposits.orderCount > 0 ? `على ${data.pendingDeposits.orderCount} طلب · متبقي ${formatEGP(data.pendingDeposits.remaining)}` : 'لا يوجد عربون معلق'}
           />
-          <Stat label={`إيرادات ${span}`} value={formatEGP(t.totalRevenue)} icon={<Banknote className="size-4" />} sub={`قماش ${formatEGP(t.salesRevenue)} · تفصيل ${formatEGP(t.tailoringRevenue)}`} />
-          <Stat label="ربح بيع القماش" value={formatEGP(t.salesProfit)} tone="navy" icon={<ShoppingBag className="size-4" />} sub={`${t.salesCount} فاتورة · ${formatMeters(t.salesQty)}`} />
-          <Stat label="ربح التفصيل" value={formatEGP(t.tailoringProfit)} tone="brand" icon={<Scissors className="size-4" />} sub={`${t.tailoringCount} بدلة مكتملة`} />
-          <Stat label={`مصروفات ${span}`} value={formatEGP(t.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${t.expensesCount} مصروف`} />
+          <Stat label="قيمة مخزون القماش (بالتكلفة)" value={formatEGP(data.inventory.totalValue)} icon={<Boxes className="size-4" />} sub={`${data.inventory.fabricCount} صنف`} />
           <Stat
-            label={`صافي ربح ${span}`}
-            value={formatEGP(t.netProfit)}
-            tone={t.netProfit >= 0 ? 'good' : 'bad'}
-            icon={<TrendingUp className="size-4" />}
-            sub={t.inventoryAdjustments ? `يشمل تسويات جرد ${formatEGP(t.inventoryAdjustments)}` : 'قماش + تفصيل − مصروفات'}
+            label="إجمالي الأمتار في المخزن"
+            value={formatMeters(data.inventory.totalQty)}
+            icon={<Layers className="size-4" />}
+            sub={data.inventory.reservedQty ? `منها ${formatMeters(data.inventory.reservedQty)} محجوزة للتفصيل` : 'لا توجد كميات محجوزة'}
           />
+          <Stat label="إيرادات الشهر الحالي" value={formatEGP(m.totalRevenue)} sub={`من ${formatDateAr(m.from)}`} />
+          <Stat label="مصروفات الشهر الحالي" value={formatEGP(m.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`} />
+          <Stat label="صافي ربح الشهر الحالي" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} icon={<TrendingUp className="size-4" />} sub="إيرادات الشهر − التكاليف − المصروفات" />
         </div>
       )}
-
-      <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
-        <Stat
-          label="عربون قيد التسليم"
-          value={formatEGP(data.pendingDeposits.amount)}
-          tone="brand"
-          icon={<Scissors className="size-4" />}
-          sub={data.pendingDeposits.orderCount > 0 ? `على ${data.pendingDeposits.orderCount} طلب · متبقي ${formatEGP(data.pendingDeposits.remaining)}` : 'لا يوجد عربون معلق'}
-        />
-        <Stat label="قيمة مخزون القماش (بالتكلفة)" value={formatEGP(data.inventory.totalValue)} icon={<Boxes className="size-4" />} sub={`${data.inventory.fabricCount} صنف`} />
-        <Stat
-          label="إجمالي الأمتار في المخزن"
-          value={formatMeters(data.inventory.totalQty)}
-          icon={<Layers className="size-4" />}
-          sub={data.inventory.reservedQty ? `منها ${formatMeters(data.inventory.reservedQty)} محجوزة للتفصيل` : 'لا توجد كميات محجوزة'}
-        />
-        <Stat label="إيرادات الشهر الحالي" value={formatEGP(m.totalRevenue)} sub={`من ${formatDateAr(m.from)}`} />
-        <Stat label="مصروفات الشهر الحالي" value={formatEGP(m.expenses)} tone="bad" icon={<Wallet className="size-4" />} sub={`${m.expensesCount} مصروف منذ ${formatDateAr(m.from)}`} />
-        <Stat label="صافي ربح الشهر الحالي" value={formatEGP(m.netProfit)} tone={m.netProfit >= 0 ? 'good' : 'bad'} icon={<TrendingUp className="size-4" />} sub="إيرادات الشهر − التكاليف − المصروفات" />
-      </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card title={isToday ? 'آخر 30 يوم' : kind === 'day' ? `30 يوم حتى ${formatDateAr(range.to)}` : 'الإيرادات والأرباح خلال الفترة'} className="xl:col-span-2">

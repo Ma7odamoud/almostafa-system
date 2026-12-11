@@ -120,18 +120,46 @@ export class CustomerService {
     return this.db.tx(async (q) => {
       const out: CustomerRemoveResult = { deleted: [], kept: [] }
       for (const id of [...new Set(ids)]) {
-        const c = await q.one<{ name: string; phone: string | null; app_id: number | null; sales: number; orders: number }>(
+        const c = await q.one<{ name: string; phone: string | null; app_id: number | null; sales: number; open_orders: number; unpaid_orders: number; total_orders: number }>(
           `SELECT c.name, c.phone, c.app_id,
                   (SELECT COUNT(*) FROM dbo.sales WHERE customer_id = c.id) AS sales,
-                  (SELECT COUNT(*) FROM dbo.tailoring_orders WHERE customer_id = c.id) AS orders
+                  (SELECT COUNT(*) FROM dbo.v_app_orders WHERE customer_id = c.id AND status IN ('PENDING', 'IN_PROGRESS')) AS open_orders,
+                  (SELECT COUNT(*) FROM dbo.v_app_orders WHERE customer_id = c.id AND status <> 'CANCELLED' AND remaining > 0) AS unpaid_orders,
+                  (SELECT COUNT(*) FROM dbo.tailoring_orders WHERE customer_id = c.id) AS total_orders
              FROM dbo.customers c WITH (UPDLOCK, HOLDLOCK) WHERE c.id = @id`,
           { id }
         )
         if (!c) continue
-        if (c.sales || c.orders) {
-          const why = [c.orders ? `${c.orders} طلب تفصيل` : '', c.sales ? `${c.sales} فاتورة بيع` : ''].filter(Boolean).join(' و')
+        if (c.open_orders || c.unpaid_orders) {
+          const why = [
+            c.open_orders ? `${c.open_orders} طلب تفصيل مفتوح` : '',
+            !c.open_orders && c.unpaid_orders ? `${c.unpaid_orders} طلب تفصيل عليه باقي` : ''
+          ]
+            .filter(Boolean)
+            .join(' و')
           out.kept.push({ id, name: c.name, reason: `عليه ${why}` })
           continue
+        }
+        // preserve name and phone on finished/cancelled historical orders and paid sales before removing the customer record
+        if (c.total_orders > 0) {
+          await q.exec(
+            `UPDATE dbo.tailoring_orders
+                SET customer_name = COALESCE(NULLIF(customer_name, N''), @name),
+                    customer_phone = COALESCE(NULLIF(customer_phone, N''), @phone),
+                    customer_id = NULL
+              WHERE customer_id = @id`,
+            { id, name: c.name, phone: c.phone }
+          )
+        }
+        if (c.sales > 0) {
+          await q.exec(
+            `UPDATE dbo.sales
+                SET customer_name = COALESCE(NULLIF(customer_name, N''), @name),
+                    customer_phone = COALESCE(NULLIF(customer_phone, N''), @phone),
+                    customer_id = NULL
+              WHERE customer_id = @id`,
+            { id, name: c.name, phone: c.phone }
+          )
         }
         await q.exec('DELETE FROM dbo.customers WHERE id = @id', { id })
         await audit(q, 'DELETE', 'customer', id, { name: c.name, phone: c.phone, app_id: c.app_id })

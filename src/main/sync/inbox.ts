@@ -145,6 +145,7 @@ export async function applyMessage(s: Services, m: InboxMessage, record: Recorde
   if (m.kind === 'order.create') return createOrder(s, m.msgId, p, record)
   if (m.kind === 'order.payment') return addPayment(s, m.msgId, p, record)
   if (m.kind === 'order.setPaid') return setOrderPaid(s, m.msgId, p, record)
+  if (m.kind === 'order.deliver') return deliverOrder(s, p, record)
   if (m.kind === 'customer.delete') return deleteCustomer(s, p, record)
   if (m.kind === 'sale.create') return createSale(s, m.msgId, p, record)
   if (m.kind === 'sale.reverse') return reverseSale(s, p, record)
@@ -213,12 +214,6 @@ async function deleteCustomer(s: Services, c: Rec, record: Recorder): Promise<{ 
   const appId = Number(c.appId)
   if (!id && Number.isSafeInteger(appId) && appId > 0) id = (await s.db.one<{ id: number }>('SELECT id FROM dbo.customers WHERE app_id = @a', { a: appId }))?.id ?? null
   if (!id) return { deleted: false, customerId: null } // already gone
-  const used = await s.db.one<{ orders: number; sales: number }>(
-    `SELECT (SELECT COUNT(*) FROM dbo.tailoring_orders WHERE customer_id = @id) AS orders,
-            (SELECT COUNT(*) FROM dbo.sales WHERE customer_id = @id) AS sales`,
-    { id }
-  )
-  if (used && (used.orders || used.sales)) throw new AppError('العميل ده اتمسح من البرنامج بس، وفضل في السيستم لأن عليه طلبات تفصيل أو فواتير')
   const r = (await record('customers.remove', { ids: [id] })) as { kept: { reason: string }[] }
   if (r.kept.length) throw new AppError(`العميل ده اتمسح من البرنامج بس، وفضل في السيستم لأن ${r.kept[0].reason}`)
   return { deleted: true, customerId: id }
@@ -231,7 +226,7 @@ async function orderResult(s: Services, orderId: number, customerId: number | nu
 
 async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
   const deposit = piasters(p.deposit ?? p.paid, 'المدفوع')
-  const orderDate = isoDate(p.orderDate) ?? today()
+  const orderDate = isoDate(p.orderDate ?? p.date) ?? today()
   const done = await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: msgId })
   if (done) {
     // If an order was already recorded but somehow missed its deposit, ensure the deposit is recorded once
@@ -337,6 +332,64 @@ async function setOrderPaid(s: Services, msgId: string, p: Rec, record: Recorder
     })
   }
   return orderResult(s, order.id, order.customer_id)
+}
+
+async function deliverOrder(s: Services, p: Rec, record: Recorder): Promise<unknown> {
+  const date = isoDate(p.date) ?? today()
+  const orderMsg = str(p.orderMsgId)
+  const targets: { id: number; customer_id: number | null; status: string; remaining: number; order_date: string }[] = []
+
+  if (orderMsg) {
+    const o = await s.db.one<{ id: number; customer_id: number | null; status: string; remaining: number; order_date: string }>(
+      `SELECT v.id, v.customer_id, v.status, v.remaining, CONVERT(CHAR(10), t.order_date, 23) AS order_date
+         FROM dbo.v_app_orders v JOIN dbo.tailoring_orders t ON t.id = v.id
+        WHERE v.app_msg_id = @m`,
+      { m: orderMsg }
+    )
+    if (!o) throw new AppError('الطلب المطلوب تسليمه مش موجود في السيستم')
+    if (o.status === 'CANCELLED') throw new AppError('الطلب ملغي ولا يمكن تسليمه')
+    targets.push(o)
+  } else if (p.deliverAll) {
+    const cid = await findCustomer(s.db, {
+      sysId: p.customerSysId,
+      appId: p.appId,
+      phone: p.phone,
+      name: p.name
+    })
+    if (!cid) return { delivered: 0 }
+    const rows = await s.db.query<{ id: number; customer_id: number | null; status: string; remaining: number; order_date: string }>(
+      `SELECT v.id, v.customer_id, v.status, v.remaining, CONVERT(CHAR(10), t.order_date, 23) AS order_date
+         FROM dbo.v_app_orders v JOIN dbo.tailoring_orders t ON t.id = v.id
+        WHERE v.customer_id = @cid
+          AND v.status <> 'CANCELLED'
+          AND (v.status <> 'DELIVERED' OR v.remaining > 0)
+        ORDER BY v.id`,
+      { cid }
+    )
+    targets.push(...rows)
+  } else {
+    throw new AppError('بيانات التسليم غير مكتملة')
+  }
+
+  let delivered = 0
+  let lastOrderId: number | null = null
+  let lastCustomerId: number | null = null
+  for (const o of targets) {
+    const effDate = date < o.order_date ? o.order_date : date
+    if (o.status === 'PENDING' || o.status === 'IN_PROGRESS' || o.remaining > 0) {
+      await record('tailoring.complete', { id: o.id, date: effDate })
+    }
+    const after = await s.db.one<{ status: string }>('SELECT status FROM dbo.tailoring_orders WHERE id = @id', { id: o.id })
+    if (after && after.status !== 'DELIVERED') {
+      await record('tailoring.status', { id: o.id, status: 'DELIVERED', date: effDate })
+    }
+    delivered++
+    lastOrderId = o.id
+    lastCustomerId = o.customer_id
+  }
+
+  if (lastOrderId) return orderResult(s, lastOrderId, lastCustomerId)
+  return { delivered }
 }
 
 async function saleResult(s: Services, saleId: number) {
