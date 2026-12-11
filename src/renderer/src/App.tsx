@@ -1,23 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { BarChart3, Cloud, Users, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import logoImg from './assets/logo.png'
 import { api, useAsync } from './lib/api'
-import { Button, Card, ErrorBox, Field, Input, cx, prefersReducedMotion, useAction } from './components/ui'
+import { Button, Card, ErrorBox, Field, Input, Loading, cx, prefersReducedMotion, useAction } from './components/ui'
 import { Dashboard } from './pages/Dashboard'
-import { Inventory } from './pages/Inventory'
-import { Sales } from './pages/Sales'
-import { Tailoring } from './pages/Tailoring'
-import { Customers } from './pages/Customers'
-import { Expenses } from './pages/Expenses'
-import { Reports } from './pages/Reports'
-import { Transactions } from './pages/Transactions'
-import { Backup } from './pages/Backup'
-import { Settings } from './pages/Settings'
-import { CloudDb, CloudLogin, type CloudSettingsView } from './pages/CloudDb'
-import { SyncConflicts } from './pages/SyncConflicts'
+import type { CloudSettingsView } from './pages/CloudDb'
+
+const Inventory = lazy(() => import('./pages/Inventory').then((m) => ({ default: m.Inventory })))
+const Sales = lazy(() => import('./pages/Sales').then((m) => ({ default: m.Sales })))
+const Tailoring = lazy(() => import('./pages/Tailoring').then((m) => ({ default: m.Tailoring })))
+const Customers = lazy(() => import('./pages/Customers').then((m) => ({ default: m.Customers })))
+const Expenses = lazy(() => import('./pages/Expenses').then((m) => ({ default: m.Expenses })))
+const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })))
+const Transactions = lazy(() => import('./pages/Transactions').then((m) => ({ default: m.Transactions })))
+const Backup = lazy(() => import('./pages/Backup').then((m) => ({ default: m.Backup })))
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
+const CloudDb = lazy(() => import('./pages/CloudDb').then((m) => ({ default: m.CloudDb })))
+const CloudLogin = lazy(() => import('./pages/CloudDb').then((m) => ({ default: m.CloudLogin })))
+const SyncConflicts = lazy(() => import('./pages/SyncConflicts').then((m) => ({ default: m.SyncConflicts })))
 
 const NAV = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard },
@@ -200,20 +203,22 @@ export function App() {
           </div>
         )}
         <div key={location.pathname} className="page-enter mx-auto max-w-[1500px] px-7 py-6">
-          <Routes>
-            <Route path="/" element={<Dashboard weekStart={s.weekStart} />} />
-            <Route path="/inventory" element={<Inventory />} />
-            <Route path="/sales" element={<Sales />} />
-            <Route path="/tailoring" element={<Tailoring />} />
-            <Route path="/customers" element={<Customers />} />
-            <Route path="/expenses" element={<Expenses />} />
-            <Route path="/reports" element={<Reports weekStart={s.weekStart} />} />
-            <Route path="/transactions" element={<Transactions />} />
-            <Route path="/backup" element={<Backup />} />
-            <Route path="/settings" element={<Settings status={s} onReload={status.reload} />} />
-            <Route path="/cloud-db" element={<CloudDb status={s} onReload={status.reload} />} />
-            <Route path="/sync-conflicts" element={<SyncConflicts status={s} />} />
-          </Routes>
+          <Suspense fallback={<Loading />}>
+            <Routes>
+              <Route path="/" element={<Dashboard weekStart={s.weekStart} />} />
+              <Route path="/inventory" element={<Inventory />} />
+              <Route path="/sales" element={<Sales />} />
+              <Route path="/tailoring" element={<Tailoring />} />
+              <Route path="/customers" element={<Customers />} />
+              <Route path="/expenses" element={<Expenses />} />
+              <Route path="/reports" element={<Reports weekStart={s.weekStart} />} />
+              <Route path="/transactions" element={<Transactions />} />
+              <Route path="/backup" element={<Backup />} />
+              <Route path="/settings" element={<Settings status={s} onReload={status.reload} />} />
+              <Route path="/cloud-db" element={<CloudDb status={s} onReload={status.reload} />} />
+              <Route path="/sync-conflicts" element={<SyncConflicts status={s} />} />
+            </Routes>
+          </Suspense>
         </div>
       </main>
     </div>
@@ -251,7 +256,11 @@ function ConnectScreen({ status, onDone }: { status?: AppStatus; onDone: () => v
                 رجوع لقاعدة الجهاز
               </Button>
             </div>
-            {homeSetup && cloud.data && <CloudLogin view={cloud.data} onSaved={cloud.reload} />}
+            {homeSetup && cloud.data && (
+              <Suspense fallback={<Loading />}>
+                <CloudLogin view={cloud.data} onSaved={cloud.reload} />
+              </Suspense>
+            )}
           </div>
         </Card>
       </div>
@@ -291,7 +300,9 @@ function ConnectScreen({ status, onDone }: { status?: AppStatus; onDone: () => v
               <p className="text-sm leading-7 text-ink-500">لو الجهاز ده جهاز البيت ومفيش عليه قاعدة بيانات، اكتب بيانات الدخول للسحابة واحفظها، وبعدين افتح السحابة.</p>
               {homeSetup ? (
                 <>
-                  <CloudLogin view={cloud.data} onSaved={cloud.reload} />
+                  <Suspense fallback={<Loading />}>
+                    <CloudLogin view={cloud.data} onSaved={cloud.reload} />
+                  </Suspense>
                   <Button variant="primary" loading={busy} disabled={!(cloud.data.server && cloud.data.hasPassword)} onClick={() => setMode('cloud')}>
                     افتح السحابة (للعرض)
                   </Button>

@@ -6,7 +6,7 @@ import type { AppStatus } from '@shared/types'
 import { activeDbConfig, cloudDbConfig, detectServer, encryptSecret, loadConfig, saveConfig, type AppConfig, type ConnectionMode } from './config'
 import { CloudDatabase } from './cloud/clouddb'
 import { Database } from './db/sqlserver'
-import { collectReport, exportExcel, exportPdf, type ReportExportInput } from './exporter'
+import type { ReportExportInput } from './exporter'
 import { SCHEMA_VERSION } from './db/schema'
 import { createServices, type Services } from './services'
 import { CloudBackupService } from './cloud/service'
@@ -528,6 +528,7 @@ const handlers: Record<string, Handler> = {
   'export.report': async (a: ReportExportInput & { format: 'xlsx' | 'pdf' }) => {
     const path = await saveDialog(`تقرير ${a.from} إلى ${a.to}.${a.format}`, a.format)
     if (!path) return null
+    const { collectReport, exportExcel, exportPdf } = await import('./exporter')
     const data = await collectReport(need(), a)
     if (a.format === 'xlsx') await exportExcel(data, path)
     else await exportPdf(data, path)

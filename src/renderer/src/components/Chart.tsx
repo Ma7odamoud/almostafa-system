@@ -1,8 +1,14 @@
-import ReactECharts from 'echarts-for-react'
+import ReactEChartsCore from 'echarts-for-react/lib/core'
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import type { SeriesPoint } from '@shared/types'
 import { egpPlain } from '@shared/money'
 import { formatDateAr, monthLabelAr } from '@shared/dates'
 import { prefersReducedMotion } from './ui'
+
+echarts.use([BarChart, LineChart, PieChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 const C = {
   sales: '#1f3a5f',
@@ -61,7 +67,7 @@ export function FinanceChart({ data, bucket, height = 300 }: { data: SeriesPoint
       { name: 'صافي الربح', type: 'line', smooth: true, symbolSize: 6, data: data.map((d) => toEgp(d.netProfit)), itemStyle: { color: C.net }, lineStyle: { width: 2.5 } }
     ]
   }
-  return <ReactECharts option={option} style={{ height }} notMerge lazyUpdate />
+  return <ReactEChartsCore echarts={echarts} option={option} style={{ height }} notMerge lazyUpdate />
 }
 
 export function DonutChart({ items, height = 260 }: { items: { name: string; value: number }[]; height?: number }) {
@@ -89,5 +95,5 @@ export function DonutChart({ items, height = 260 }: { items: { name: string; val
       }
     ]
   }
-  return <ReactECharts option={option} style={{ height }} notMerge lazyUpdate />
+  return <ReactEChartsCore echarts={echarts} option={option} style={{ height }} notMerge lazyUpdate />
 }
