@@ -199,7 +199,7 @@ function useRemoveCustomers() {
   const { confirm, toast } = useUi()
   return async (list: Customer[]): Promise<CustomerRemoveResult | null> => {
     if (!list.length) return null
-    const withOrders = list.filter((c) => c.orders > 0)
+    const withOpen = list.filter((c) => c.open_orders > 0 || c.remaining > 0)
     const names = list.slice(0, 8).map((c) => c.name)
     const ok = await confirm({
       title: list.length === 1 ? `مسح العميل «${list[0].name}»` : `مسح ${list.length} عميل`,
@@ -214,9 +214,9 @@ function useRemoveCustomers() {
             </div>
           )}
           <div>المسح نهائي، ومش هينفع ترجعه. العميل هيتمسح من السيستم ومن برنامج العملاء على الكمبيوتر والموبايل.</div>
-          {withOrders.length > 0 && (
+          {withOpen.length > 0 && (
             <div className="mt-2 text-amber-700">
-              {withOrders.length === 1 ? `«${withOrders[0].name}» عليه طلبات، فمش هيتمسح.` : `${withOrders.length} منهم عليهم طلبات، فمش هيتمسحوا.`} العميل اللي عليه طلبات أو فواتير بيفضل عشان الحسابات.
+              {withOpen.length === 1 ? `«${withOpen[0].name}» عليه طلب مفتوح أو متبقي فلوس، فمش هيتمسح.` : `${withOpen.length} منهم عليهم طلبات مفتوحة أو متبقي فلوس، فمش هيتمسحوا.`}
             </div>
           )}
         </div>
@@ -226,8 +226,8 @@ function useRemoveCustomers() {
     try {
       const r = await api<CustomerRemoveResult>('customers.remove', { ids: list.map((c) => c.id) })
       notifyChanged()
-      if (r.kept.length && !r.deleted.length) toast(r.kept.length === 1 ? `ما اتمسحش: «${r.kept[0].name}» ${r.kept[0].reason}` : `ما اتمسحش حد: كلهم عليهم طلبات أو فواتير`, 'err')
-      else if (r.kept.length) toast(`اتمسح ${r.deleted.length} عميل، وفضل ${r.kept.length} عليهم طلبات أو فواتير`)
+      if (r.kept.length && !r.deleted.length) toast(r.kept.length === 1 ? `ما اتمسحش: «${r.kept[0].name}» ${r.kept[0].reason}` : `ما اتمسحش حد: كلهم عليهم طلبات مفتوحة أو متبقي فلوس أو فواتير`, 'err')
+      else if (r.kept.length) toast(`اتمسح ${r.deleted.length} عميل، وفضل ${r.kept.length} عليهم طلبات مفتوحة أو فواتير`)
       else toast(r.deleted.length === 1 ? 'العميل اتمسح' : `اتمسح ${r.deleted.length} عميل`)
       return r
     } catch (e) {
