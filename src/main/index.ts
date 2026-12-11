@@ -505,6 +505,7 @@ const handlers: Record<string, Handler> = {
   'reports.summary': (a) => need().reports.summary(a),
   'reports.series': (a) => need().reports.series(a),
   'reports.fabrics': (a) => need().reports.fabricPerformance(a),
+  'reports.fabricStats': (a) => need().reports.fabricStatistics(a ?? {}),
   'reports.categories': (a) => need().reports.expensesByCategory(a),
   'reports.tailoring': (a) => need().reports.tailoringPerformance(a),
   'reports.inventory': () => need().reports.inventory(),
@@ -581,7 +582,7 @@ const handlers: Record<string, Handler> = {
   'cloud.restore': (a: { id: string; name: string }) => getCloud().restore(a.id, a.name)
 }
 
-const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|duplicates|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
+const READ_ONLY = /^cloud\.|^clouddb\.|^app\.|\.(list|get|status|summary|series|fabrics|fabricStats|categories|tailoring|inventory|compare|transactions|movements|totals|check|print|duplicates|openPath|openFolder|chooseFolder)$|^dashboard\.|^export\.|^backup\.(create|list)/
 
 /**
  * Home computer (cloud mode), phase 1: the cloud is a copy of the shop, replaced at each upload from the shop,

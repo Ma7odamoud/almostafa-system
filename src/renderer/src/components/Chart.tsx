@@ -97,3 +97,81 @@ export function DonutChart({ items, height = 260 }: { items: { name: string; val
   }
   return <ReactEChartsCore echarts={echarts} option={option} style={{ height }} notMerge lazyUpdate />
 }
+
+export type FabricMetric = 'qty' | 'revenue' | 'profit'
+
+/** Ranked bar chart highlighting top-selling fabric types by meters, revenue, or profit. */
+export function TopFabricsBarChart({
+  items,
+  metric,
+  height = 320
+}: {
+  items: { name: string; value: number; rank: number }[]
+  metric: FabricMetric
+  height?: number
+}) {
+  const animate = !prefersReducedMotion()
+  const isMeters = metric === 'qty'
+  const label = isMeters ? 'الأمتار المباعة' : metric === 'revenue' ? 'إجمالي المبيعات' : 'الربح'
+  const barColor = isMeters ? C.sales : metric === 'revenue' ? C.tailoring : C.net
+  const fmtVal = (raw: number) => {
+    if (isMeters) return `${(raw / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} م`
+    return `${egpPlain(raw)} ج.م`
+  }
+
+  const option = {
+    animation: animate,
+    animationDuration: 650,
+    animationEasing: 'cubicOut',
+    textStyle: { fontFamily: 'Cairo, Segoe UI, sans-serif', color: C.text },
+    grid: { left: 16, right: 16, top: 24, bottom: 12, containLabel: true },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (ps: { name: string; value: number; dataIndex: number }[]) => {
+        const p = ps[0]
+        if (!p) return ''
+        const item = items[p.dataIndex]
+        return (
+          `<div style="direction:rtl;text-align:right;font-family:Cairo">` +
+          `<b>#${item?.rank ?? p.dataIndex + 1} · ${p.name}</b><br/>` +
+          `${label}: <b style="direction:ltr;display:inline-block">${fmtVal(item?.value ?? 0)}</b>` +
+          `</div>`
+        )
+      }
+    },
+    xAxis: {
+      type: 'category',
+      inverse: true,
+      data: items.map((i) => (i.name.length > 18 ? `${i.name.slice(0, 17)}…` : i.name)),
+      axisLine: { lineStyle: { color: C.grid } },
+      axisTick: { show: false },
+      axisLabel: { color: C.text, fontSize: 12, interval: 0, rotate: items.length > 6 ? 18 : 0 }
+    },
+    yAxis: {
+      type: 'value',
+      position: 'right',
+      splitLine: { lineStyle: { color: C.grid } },
+      axisLabel: {
+        color: C.text,
+        fontSize: 11,
+        formatter: (v: number) => (Math.abs(v) >= 1000 ? `${v / 1000}k` : String(v))
+      }
+    },
+    series: [
+      {
+        name: label,
+        type: 'bar',
+        barMaxWidth: 38,
+        data: items.map((i, idx) => ({
+          value: i.value / 100,
+          itemStyle: {
+            color: idx === 0 ? C.tailoring : barColor,
+            borderRadius: [8, 8, 0, 0]
+          }
+        }))
+      }
+    ]
+  }
+  return <ReactEChartsCore echarts={echarts} option={option} style={{ height }} notMerge lazyUpdate />
+}

@@ -3,6 +3,7 @@ import { addDays, parseISO, toISODate, today, startOfMonth, endOfMonth } from '@
 import type {
   CategoryTotal,
   FabricPerformance,
+  FabricRankingRow,
   FinancialSummary,
   InventorySnapshot,
   Paged,
@@ -132,6 +133,74 @@ export class ReportService {
         WHERE (s.fabric_id IS NOT NULL OR u.fabric_id IS NOT NULL) AND (@type IS NULL OR f.type_id = @type)
         ORDER BY ISNULL(s.profit, 0) DESC`,
       { f: from, t: to, type: input.typeId ?? null }
+    )
+  }
+
+  /**
+   * Ranked statistics of best-selling / most-used fabrics across both direct sales (`dbo.sales`)
+   * and non-cancelled tailoring orders (`dbo.tailoring_fabric_lines`), with zero double counting.
+   * Reversed sales are netted out via their negative reversal rows; cancelled tailoring orders are excluded.
+   * Tailoring fabric revenue follows the same cost-valued convention used in Sales/Reports (`profit = 0` on fabric line).
+   */
+  async fabricStatistics(input?: { from?: string | null; to?: string | null }): Promise<FabricRankingRow[]> {
+    const from = input?.from ? DateRangeInput.shape.from.parse(input.from) : null
+    const to = input?.to ? DateRangeInput.shape.to.parse(input.to) : null
+    if (from && to && from > to) throw new Error('تاريخ البداية بعد تاريخ النهاية')
+    return this.db.query<FabricRankingRow>(
+      `WITH sold AS (
+         SELECT l.fabric_id,
+                ISNULL(SUM(l.qty), 0) AS qty,
+                ISNULL(SUM(l.revenue), 0) AS revenue,
+                ISNULL(SUM(l.profit), 0) AS profit,
+                COUNT(DISTINCT CASE WHEN s.reversal_of_id IS NULL AND s.reversed_by_id IS NULL THEN s.id END) AS ops
+           FROM dbo.sale_lines l
+           JOIN dbo.sales s ON s.id = l.sale_id
+          WHERE (@f IS NULL OR s.business_date >= @f)
+            AND (@t IS NULL OR s.business_date <= @t)
+          GROUP BY l.fabric_id
+       ),
+       tail AS (
+         SELECT l.fabric_id,
+                ISNULL(SUM(l.qty), 0) AS qty,
+                ISNULL(SUM(ISNULL(l.cost,
+                  CASE WHEN f.stock_qty > 0
+                       THEN CAST(ROUND(f.stock_value * 1.0 * l.qty / f.stock_qty, 0) AS BIGINT)
+                       ELSE CAST(ROUND(l.qty * f.last_purchase_cost / 100.0, 0) AS BIGINT) END
+                )), 0) AS cost,
+                COUNT(DISTINCT o.id) AS ops
+           FROM dbo.tailoring_fabric_lines l
+           JOIN dbo.tailoring_orders o ON o.id = l.order_id
+           JOIN dbo.fabrics f ON f.id = l.fabric_id
+          WHERE o.status <> 'CANCELLED'
+            AND l.state IN ('RESERVED', 'CONSUMED')
+            AND (@f IS NULL OR o.order_date >= @f)
+            AND (@t IS NULL OR o.order_date <= @t)
+          GROUP BY l.fabric_id
+       )
+       SELECT f.id AS fabric_id,
+              f.sku,
+              f.name,
+              t.name AS type_name,
+              ISNULL(s.qty, 0) AS sold_qty,
+              ISNULL(u.qty, 0) AS tailoring_qty,
+              ISNULL(s.qty, 0) + ISNULL(u.qty, 0) AS total_qty,
+              ISNULL(s.ops, 0) + ISNULL(u.ops, 0) AS operations_count,
+              ISNULL(s.ops, 0) AS sale_ops,
+              ISNULL(u.ops, 0) AS tailoring_ops,
+              ISNULL(s.revenue, 0) + ISNULL(u.cost, 0) AS total_revenue,
+              ISNULL(s.revenue, 0) AS sale_revenue,
+              ISNULL(u.cost, 0) AS tailoring_cost,
+              ISNULL(s.profit, 0) AS profit,
+              f.stock_qty - f.reserved_qty AS remaining_stock,
+              f.stock_qty,
+              f.reserved_qty
+         FROM dbo.fabrics f
+         LEFT JOIN dbo.fabric_types t ON t.id = f.type_id
+         LEFT JOIN sold s ON s.fabric_id = f.id
+         LEFT JOIN tail u ON u.fabric_id = f.id
+        WHERE (ISNULL(s.qty, 0) + ISNULL(u.qty, 0)) > 0
+        ORDER BY (ISNULL(s.qty, 0) + ISNULL(u.qty, 0)) DESC, (ISNULL(s.revenue, 0) + ISNULL(u.cost, 0)) DESC`,
+      { f: from, t: to }
     )
   }
 
