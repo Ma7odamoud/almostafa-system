@@ -15,7 +15,7 @@ declare global {
  * clears the entire cache so financial & inventory figures are never stale.
  */
 const READ_CACHE_TTL_MS = 15_000
-const CACHEABLE_READ = /\.(list|get|summary|series|fabrics|categories|tailoring|inventory|compare|transactions|movements|totals|duplicates)$|^dashboard\.get$/
+const CACHEABLE_READ = /\.(list|get|summary|series|fabrics|fabricStats|categories|tailoring|inventory|compare|transactions|movements|totals|duplicates)$|^dashboard\.get$/
 const NON_MUTATING = /^app\.|^sync\.status$|^sync\.worker$|^clouddb\.(get|check|preview|compare)$|^cloud\.(status|list)$|^health\.check$|^export\.|\.print$/
 
 interface CacheEntry {

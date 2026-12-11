@@ -326,6 +326,26 @@ export interface FabricPerformance {
   margin: number
 }
 
+export interface FabricRankingRow {
+  fabric_id: number
+  sku: string
+  name: string
+  type_name: string | null
+  sold_qty: number
+  tailoring_qty: number
+  total_qty: number
+  operations_count: number
+  sale_ops: number
+  tailoring_ops: number
+  total_revenue: number
+  sale_revenue: number
+  tailoring_cost: number
+  profit: number
+  remaining_stock: number
+  stock_qty: number
+  reserved_qty: number
+}
+
 export interface CategoryTotal {
   category_id: number
   name: string

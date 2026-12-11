@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
-import { BarChart3, Cloud, Users, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, Wallet } from 'lucide-react'
+import { BarChart3, Cloud, Users, GitMerge, DatabaseBackup, Eye, History, LayoutDashboard, Package, Scissors, Settings as SettingsIcon, ShoppingBag, TrendingUp, Wallet } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { formatDateAr, today } from '@shared/dates'
 import logoImg from './assets/logo.png'
@@ -15,6 +15,7 @@ const Tailoring = lazy(() => import('./pages/Tailoring').then((m) => ({ default:
 const Customers = lazy(() => import('./pages/Customers').then((m) => ({ default: m.Customers })))
 const Expenses = lazy(() => import('./pages/Expenses').then((m) => ({ default: m.Expenses })))
 const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })))
+const Statistics = lazy(() => import('./pages/Statistics').then((m) => ({ default: m.Statistics })))
 const Transactions = lazy(() => import('./pages/Transactions').then((m) => ({ default: m.Transactions })))
 const Backup = lazy(() => import('./pages/Backup').then((m) => ({ default: m.Backup })))
 const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
@@ -30,6 +31,7 @@ const NAV = [
   { to: '/customers', label: 'العملاء', icon: Users },
   { to: '/expenses', label: 'المصروفات', icon: Wallet },
   { to: '/reports', label: 'التقارير المالية', icon: BarChart3 },
+  { to: '/statistics', label: 'الإحصائيات', icon: TrendingUp },
   { to: '/transactions', label: 'سجل المعاملات', icon: History },
   { to: '/backup', label: 'النسخ الاحتياطي', icon: DatabaseBackup },
   { to: '/settings', label: 'الإعدادات', icon: SettingsIcon },
@@ -226,6 +228,7 @@ export function App() {
               <Route path="/customers" element={<Customers />} />
               <Route path="/expenses" element={<Expenses />} />
               <Route path="/reports" element={<Reports weekStart={s.weekStart} />} />
+              <Route path="/statistics" element={<Statistics />} />
               <Route path="/transactions" element={<Transactions />} />
               <Route path="/backup" element={<Backup />} />
               <Route path="/settings" element={<Settings status={s} onReload={status.reload} />} />
