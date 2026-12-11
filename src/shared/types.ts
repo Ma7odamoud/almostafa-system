@@ -356,15 +356,12 @@ export interface InventorySnapshot {
 }
 
 export interface Dashboard {
-  today: FinancialSummary
   month: FinancialSummary
   inventory: InventorySnapshot
-  last30: SeriesPoint[]
   lowStock: Fabric[]
   dueOrders: TailoringOrder[]
   openOrdersCount: number
   pendingDeposits: { amount: number; remaining: number; orderCount: number }
-  recent: TransactionRow[]
 }
 
 export type TransactionType = 'SALE' | 'TAILORING' | 'EXPENSE' | 'PURCHASE' | 'ADJUSTMENT' | 'PAYMENT'

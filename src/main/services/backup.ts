@@ -25,6 +25,8 @@ const KIND_RE = /_(AUTO|MANUAL|SAFETY|IMPORTED)\.bak$/i
  * by the SQL Server service account, so on first use we grant it Modify on our own folder.
  */
 export class BackupService {
+  private lastBackupCache: string | null | undefined = undefined
+
   constructor(
     private db: Database,
     private cfg: DbConfig,
@@ -74,7 +76,9 @@ export class BackupService {
       }
     }
     if (kind === 'AUTO') await this.prune()
-    return this.info(path)
+    const info = await this.info(path)
+    this.lastBackupCache = info.created
+    return info
   }
 
   private async info(path: string): Promise<BackupInfo> {
@@ -85,13 +89,19 @@ export class BackupService {
 
   async list(): Promise<BackupInfo[]> {
     const { dir } = this.opts()
-    if (!existsSync(dir)) return []
+    if (!existsSync(dir)) {
+      this.lastBackupCache = null
+      return []
+    }
     const files = (await fs.readdir(dir)).filter((f) => f.toLowerCase().endsWith('.bak'))
     const infos = await Promise.all(files.map((f) => this.info(join(dir, f))))
-    return infos.sort((a, b) => b.created.localeCompare(a.created))
+    infos.sort((a, b) => b.created.localeCompare(a.created))
+    this.lastBackupCache = infos[0]?.created ?? null
+    return infos
   }
 
   async lastBackupAt(): Promise<string | null> {
+    if (this.lastBackupCache !== undefined) return this.lastBackupCache
     const l = await this.list()
     return l[0]?.created ?? null
   }

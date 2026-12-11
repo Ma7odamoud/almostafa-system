@@ -9,7 +9,7 @@ import { createServices, type Services } from '../services'
 import { cloudMark, pullChanges, setPullMark, type PullResult } from './pull'
 import { processInbox, shopRecorder, type InboxResult } from './inbox'
 import { pushQueue, type PushResult } from './push'
-import { isRecording, queueCounts, setRecording, type QueueCounts } from './queue'
+import { isRecording, setRecording, type QueueCounts } from './queue'
 
 export interface SyncResult extends PushResult {
   /** What came back from the cloud (null when it was not asked this time). */
@@ -46,12 +46,20 @@ export class SyncEngine {
   async status(): Promise<SyncStatus> {
     const s = this.shop()
     if (!s) throw new AppError('قاعدة البيانات غير متصلة')
-    const counts = await queueCounts(s.db)
-    const last = await s.db.one<{ at: string | null }>(`SELECT CONVERT(VARCHAR(19), MAX(sent_at), 120) AS at FROM dbo.sync_op_queue WHERE state = 'SENT'`)
+    const r = await s.db.one<{ pending: number; conflict: number; sent: number; at: string | null; rec: string | null }>(
+      `SELECT ISNULL(SUM(CASE WHEN state='PENDING' THEN 1 ELSE 0 END), 0) AS pending,
+              ISNULL(SUM(CASE WHEN state='CONFLICT' THEN 1 ELSE 0 END), 0) AS conflict,
+              ISNULL(SUM(CASE WHEN state='SENT' THEN 1 ELSE 0 END), 0) AS sent,
+              CONVERT(VARCHAR(19), MAX(CASE WHEN state='SENT' THEN sent_at END), 120) AS at,
+              (SELECT TOP 1 v FROM dbo.sync_state WHERE k = 'recording') AS rec
+         FROM dbo.sync_op_queue`
+    )
     return {
-      ...counts,
-      recording: await isRecording(s.db),
-      lastSentAt: last?.at ?? null,
+      pending: r?.pending ?? 0,
+      conflict: r?.conflict ?? 0,
+      sent: r?.sent ?? 0,
+      recording: r?.rec === '1',
+      lastSentAt: r?.at ?? null,
       lastPulledAt: this.lastPulledAt,
       lastAttemptAt: this.lastAttemptAt,
       lastError: this.lastError,

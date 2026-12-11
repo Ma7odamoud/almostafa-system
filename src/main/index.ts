@@ -6,7 +6,7 @@ import type { AppStatus } from '@shared/types'
 import { activeDbConfig, cloudDbConfig, detectServer, encryptSecret, loadConfig, saveConfig, type AppConfig, type ConnectionMode } from './config'
 import { CloudDatabase } from './cloud/clouddb'
 import { Database } from './db/sqlserver'
-import { collectReport, exportExcel, exportPdf, type ReportExportInput } from './exporter'
+import type { ReportExportInput } from './exporter'
 import { SCHEMA_VERSION } from './db/schema'
 import { createServices, type Services } from './services'
 import { CloudBackupService } from './cloud/service'
@@ -507,27 +507,22 @@ const handlers: Record<string, Handler> = {
   'dashboard.get': async () => {
     const s = need()
     const t = today()
-    const from30 = new Date()
-    from30.setDate(from30.getDate() - 29)
-    const f30 = from30.toISOString().slice(0, 10)
     const month = { from: `${t.slice(0, 7)}-01`, to: t }
-    const [todaySum, monthSum, inventory, last30, lowStock, dueOrders, open, pendingDeposits, recent] = await Promise.all([
-      s.reports.summary({ from: t, to: t }),
+    const [monthSum, inventory, lowStock, dueOrders, openRow, pendingDeposits] = await Promise.all([
       s.reports.summary(month),
       s.reports.inventory(),
-      s.reports.series({ from: f30 > t ? t : f30, to: t, bucket: 'day' }),
       s.inventory.list({ lowStockOnly: true }),
       s.tailoring.due(3),
-      s.tailoring.list({ status: 'OPEN', pageSize: 5 }),
-      s.reports.pendingDeposits(),
-      s.reports.transactions({ page: 1, pageSize: 8 })
+      s.db.one<{ n: number }>(`SELECT COUNT(*) AS n FROM dbo.tailoring_orders WHERE status IN ('PENDING', 'IN_PROGRESS')`),
+      s.reports.pendingDeposits()
     ])
-    return { today: todaySum, month: monthSum, inventory, last30, lowStock, dueOrders, openOrdersCount: open.total, pendingDeposits, recent: recent.rows }
+    return { month: monthSum, inventory, lowStock, dueOrders, openOrdersCount: openRow?.n ?? 0, pendingDeposits }
   },
   // export
   'export.report': async (a: ReportExportInput & { format: 'xlsx' | 'pdf' }) => {
     const path = await saveDialog(`تقرير ${a.from} إلى ${a.to}.${a.format}`, a.format)
     if (!path) return null
+    const { collectReport, exportExcel, exportPdf } = await import('./exporter')
     const data = await collectReport(need(), a)
     if (a.format === 'xlsx') await exportExcel(data, path)
     else await exportPdf(data, path)
