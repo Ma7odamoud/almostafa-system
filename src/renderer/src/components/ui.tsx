@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Loader2, X, XCircle } from 'lucide-react'
 import { formatEGP, formatMeters } from '@shared/money'
 
@@ -322,20 +323,24 @@ export function Modal({ open, onClose, title, children, footer, width = 'max-w-2
     return () => window.removeEventListener('keydown', h)
   }, [open, onClose])
   if (!open) return null
-  return (
-    <div className="modal-backdrop-in fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-ink-900/40 p-6 pt-[6vh] backdrop-blur-[4px]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={cx('modal-panel-in w-full rounded-[24px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md', width)}>
-        <div className="flex items-center justify-between border-b border-ink-100 px-6 py-4">
+  const content = (
+    <div
+      className="modal-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-ink-900/45 p-4 sm:p-6 backdrop-blur-[4px]"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className={cx('modal-panel-in flex max-h-[90vh] w-full flex-col overflow-hidden rounded-[24px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md', width)}>
+        <div className="flex shrink-0 items-center justify-between border-b border-ink-100 px-6 py-4">
           <h2 className="text-lg font-bold text-ink-900">{title}</h2>
           <button onClick={onClose} className="rounded-full p-1.5 text-ink-400 transition-colors hover:bg-ink-100 hover:text-ink-700 cursor-pointer" aria-label="إغلاق">
             <X className="size-5" />
           </button>
         </div>
-        <div className="max-h-[72vh] overflow-y-auto px-6 py-4">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 border-t border-ink-100 px-6 py-3.5">{footer}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">{children}</div>
+        {footer && <div className="flex shrink-0 items-center justify-end gap-2 border-t border-ink-100 px-6 py-3.5">{footer}</div>}
       </div>
     </div>
   )
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }
 
 // ---------------------------------------------------------------- toasts & confirm

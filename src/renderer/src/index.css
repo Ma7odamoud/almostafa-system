@@ -219,7 +219,7 @@ input[type='date'] {
   }
 }
 .page-enter {
-  animation: page-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: page-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 @keyframes row-enter {
