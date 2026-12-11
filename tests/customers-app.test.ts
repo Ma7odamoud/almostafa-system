@@ -72,14 +72,14 @@ afterAll(async () => {
 })
 
 describe('what the app reads', () => {
-  it('sees every fabric with its code, price and available meters (no costs)', async () => {
+  it('sees every fabric with its code, price, available meters, and stock value for sales', async () => {
     const rows = await cloud.db.query<Record<string, unknown>>('SELECT * FROM dbo.v_app_fabrics ORDER BY sku')
-    expect(rows.map((r) => [r.sku, r.name, r.sell_price, r.available_cm])).toEqual([
-      ['L-1', 'كتان أبيض', egp(140), m(5)],
-      ['W-1', 'صوف إنجليزي', egp(350), m(10)]
+    expect(rows.map((r) => [r.sku, r.name, r.sell_price, r.available_cm, r.avg_cost])).toEqual([
+      ['L-1', 'كتان أبيض', egp(140), m(5), egp(80)],
+      ['W-1', 'صوف إنجليزي', egp(350), m(10), egp(200)]
     ])
     expect(Object.keys(rows[0])).not.toContain('last_purchase_cost')
-    expect(Object.keys(rows[0])).not.toContain('stock_value')
+    expect(Object.keys(rows[0])).toContain('stock_value')
   })
 })
 

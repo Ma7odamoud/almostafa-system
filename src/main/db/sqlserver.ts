@@ -178,12 +178,12 @@ function redact(msg: string, cfg: DbConfig): string {
   return pw ? msg.split(pw).join('***') : msg
 }
 
-async function openPool(cfg: DbConfig, database?: string, timeoutMs = 10000): Promise<sql.ConnectionPool> {
+async function openPool(cfg: DbConfig, database?: string, timeoutMs = 10000, requestTimeoutMs?: number): Promise<sql.ConnectionPool> {
   const pool = new sql.ConnectionPool({
     connectionString: connectionString(cfg, database),
     connectionTimeout: timeoutMs,
-    requestTimeout: 300000,
-    pool: { min: 0, max: 5, idleTimeoutMillis: 60000 },
+    requestTimeout: requestTimeoutMs ?? (cfg.hosted ? 45_000 : 30_000),
+    pool: { min: 0, max: cfg.hosted ? 5 : 10, idleTimeoutMillis: 60000 },
     options: { useUTC: false }
   } as unknown as sql.config)
   try {
@@ -197,7 +197,7 @@ async function openPool(cfg: DbConfig, database?: string, timeoutMs = 10000): Pr
 
 /** Run a statement against `master` (create / backup / restore database). */
 export async function withMaster<T>(cfg: DbConfig, fn: (q: Queryable) => Promise<T>, timeoutMs = 10000): Promise<T> {
-  const pool = await openPool(cfg, 'master', timeoutMs)
+  const pool = await openPool(cfg, 'master', timeoutMs, 300_000)
   try {
     return await fn(new Runner(() => pool))
   } finally {
@@ -227,12 +227,13 @@ export class Database extends Runner {
       return db
     }
     // Fast path: the database already exists on 99.9% of startups — connect directly without a separate master pool
+    const fast = new Database(cfg)
     try {
-      const db = new Database(cfg)
-      db.pool = await openPool(cfg)
-      await db.enableSnapshotReads()
-      return db
+      fast.pool = await openPool(cfg)
+      await fast.enableSnapshotReads()
+      return fast
     } catch {
+      await fast.pool?.close().catch(() => undefined)
       // Fall back to master to create the database on first run
     }
     await withMaster(cfg, async (m) => {

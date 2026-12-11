@@ -101,26 +101,32 @@ export async function pullChanges(shop: Services, cloud: Services): Promise<Pull
     // a change recorded while we were reading must reach the cloud first
     if ((await pendingCount(t)) > 0) return false
     if (total > 0) {
-      for (const tb of REPLICATED_TABLES) {
-        await t.exec(`ALTER TABLE dbo.${quote(tb)} NOCHECK CONSTRAINT ALL`)
-        await t.exec(`DISABLE TRIGGER ALL ON dbo.${quote(tb)}`)
-      }
-      const known = new Set<string>(REPLICATED_TABLES)
-      for (const d of deletes) {
-        if (!known.has(d.tbl)) continue
-        if (keep.has(`${d.tbl}:${d.row_id}`)) {
-          result.kept++
-          continue
+      // never stall UI reads behind an unbounded Sch-M wait during pull
+      await t.exec('SET LOCK_TIMEOUT 15000')
+      try {
+        for (const tb of REPLICATED_TABLES) {
+          await t.exec(`ALTER TABLE dbo.${quote(tb)} NOCHECK CONSTRAINT ALL`)
+          await t.exec(`DISABLE TRIGGER ALL ON dbo.${quote(tb)}`)
         }
-        result.deleted += await t.exec(`DELETE FROM dbo.${quote(d.tbl)} WHERE id = @id`, { id: d.row_id })
-      }
-      for (const c of changes) await upsertRows(t, c, keep, result)
-      await recomputeBalances(t)
-      await restoreShopIdRange(t)
-      for (const tb of REPLICATED_TABLES) {
-        await t.exec(`ENABLE TRIGGER ALL ON dbo.${quote(tb)}`)
-        // every relation is checked again: a broken change fails here and nothing is kept
-        await t.exec(`ALTER TABLE dbo.${quote(tb)} WITH CHECK CHECK CONSTRAINT ALL`)
+        const known = new Set<string>(REPLICATED_TABLES)
+        for (const d of deletes) {
+          if (!known.has(d.tbl)) continue
+          if (keep.has(`${d.tbl}:${d.row_id}`)) {
+            result.kept++
+            continue
+          }
+          result.deleted += await t.exec(`DELETE FROM dbo.${quote(d.tbl)} WHERE id = @id`, { id: d.row_id })
+        }
+        for (const c of changes) await upsertRows(t, c, keep, result)
+        await recomputeBalances(t)
+        await restoreShopIdRange(t)
+        for (const tb of REPLICATED_TABLES) {
+          await t.exec(`ENABLE TRIGGER ALL ON dbo.${quote(tb)}`)
+          // every relation is checked again: a broken change fails here and nothing is kept
+          await t.exec(`ALTER TABLE dbo.${quote(tb)} WITH CHECK CHECK CONSTRAINT ALL`)
+        }
+      } finally {
+        await t.exec('SET LOCK_TIMEOUT -1').catch(() => undefined)
       }
     }
     await setPullMark(t, to)
