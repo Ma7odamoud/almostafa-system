@@ -1,18 +1,19 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, Banknote, Boxes, Layers, Scissors, ShoppingBag, TrendingUp, Wallet } from 'lucide-react'
-import type { Dashboard as DashboardData, FinancialSummary, Paged, SeriesPoint, TransactionRow } from '@shared/types'
-import { formatEGP, formatMeters } from '@shared/money'
+import { AlertTriangle, Banknote, Boxes, Check, Layers, Scissors, ShoppingBag, TrendingUp, Wallet } from 'lucide-react'
+import type { Dashboard as DashboardData, FinancialSummary, Paged, SeriesPoint, TailoringOrder, TransactionRow } from '@shared/types'
+import { formatEGP, formatMeters, parseEGP, toInputEGP } from '@shared/money'
 import { addDays, formatDateAr, today, type DateRange, type PeriodKind } from '@shared/dates'
-import { api, useAsync } from '../lib/api'
-import { STATUS_LABEL, STATUS_TONE, TX_TYPE_LABEL, TX_TYPE_TONE } from '../lib/labels'
-import { Badge, Button, Card, Empty, ErrorBox, Loading, Meters, Money, PageHeader, Stat, Tabs, AnimatedNumber, cx } from '../components/ui'
+import { api, notifyChanged, useAsync } from '../lib/api'
+import { TX_TYPE_LABEL, TX_TYPE_TONE } from '../lib/labels'
+import { Badge, Button, Card, Empty, ErrorBox, Field, Loading, Meters, Modal, Money, NumInput, PageHeader, Stat, Tabs, AnimatedNumber, cx, useAction } from '../components/ui'
 import { FinanceChart } from '../components/Chart'
 import { PERIOD_TABS, PeriodInputs, autoBucket, resolvePeriod } from '../components/Period'
 
 export function Dashboard({ weekStart }: { weekStart: number }) {
   const now = today()
   const [kind, setKind] = useState<PeriodKind>('day')
+  const [delivering, setDelivering] = useState<TailoringOrder | null>(null)
   // null = follow today, so a screen left open past midnight moves to the new day
   const [picked, setPicked] = useState<string | null>(null)
   const [custom, setCustom] = useState<DateRange>({ from: addDays(now, -29), to: now })
@@ -196,16 +197,19 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
           ) : (
             <ul className="divide-y divide-ink-100">
               {data.dueOrders.map((o) => (
-                <li key={o.id} className="flex items-center justify-between px-4 py-2.5">
-                  <div>
-                    <div className="font-semibold">
+                <li key={o.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold">
                       {o.order_no} · {o.customer_name ?? 'عميل'}
                     </div>
                     <div className={o.due_date! < today() ? 'text-xs font-semibold text-red-600' : 'text-xs text-ink-400'}>
                       التسليم: {formatDateAr(o.due_date)}
+                      {o.remaining > 0 && <span className="mr-1.5 text-amber-700">· متبقي {formatEGP(o.remaining)}</span>}
                     </div>
                   </div>
-                  <Badge tone={STATUS_TONE[o.status]}>{STATUS_LABEL[o.status]}</Badge>
+                  <Button size="sm" variant="primary" icon={<Check className="size-3.5" />} onClick={() => setDelivering(o)}>
+                    تم التسليم
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -277,6 +281,111 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
           )}
         </Card>
       </div>
+
+      {delivering && <DeliverOrderModal order={delivering} onClose={() => setDelivering(null)} />}
     </>
+  )
+}
+
+function DeliverOrderModal({ order, onClose }: { order: TailoringOrder; onClose: () => void }) {
+  const remaining = Math.max(0, order.remaining)
+  const [amountText, setAmountText] = useState(() => (remaining > 0 ? toInputEGP(remaining) : '0'))
+  const [err, setErr] = useState<string | null>(null)
+  const { busy, run } = useAction()
+
+  const parsed = amountText.trim() === '' ? 0 : parseEGP(amountText)
+  const invalid = remaining > 0 && (parsed === null || parsed < 0 || parsed > remaining)
+  const afterRemaining = parsed !== null && parsed >= 0 && parsed <= remaining ? remaining - parsed : remaining
+
+  const confirmDeliver = () => {
+    if (remaining > 0) {
+      if (parsed === null || parsed < 0) {
+        setErr('اكتب مبلغ صحيح (صفر أو أكتر)')
+        return
+      }
+      if (parsed > remaining) {
+        setErr(`المبلغ المحصّل أكبر من المتبقي (${formatEGP(remaining)})`)
+        return
+      }
+    }
+    setErr(null)
+    const collected = remaining > 0 ? (parsed ?? 0) : 0
+    const now = today()
+    let effDate = now < order.order_date ? order.order_date : now
+    if (order.completed_date && effDate < order.completed_date) effDate = order.completed_date
+
+    void run(async () => {
+      if (order.status !== 'DELIVERED') {
+        await api('tailoring.status', { id: order.id, status: 'DELIVERED', date: effDate })
+      }
+      if (collected > 0) {
+        await api('tailoring.payment', {
+          id: order.id,
+          date: effDate,
+          kind: 'PAYMENT',
+          amount: collected,
+          note: collected === remaining ? 'سداد الباقي عند التسليم' : 'دفعة عند التسليم'
+        })
+      }
+      notifyChanged()
+      onClose()
+    }, collected === remaining && remaining > 0 ? `تم تسليم الطلب ${order.order_no} وسداد المتبقي بالكامل` : `تم تسليم الطلب ${order.order_no}`)
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-md"
+      title={`تأكيد تسليم الطلب ${order.order_no}`}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={busy}>
+            تراجع
+          </Button>
+          <Button variant="primary" loading={busy} disabled={invalid} icon={<Check className="size-4" />} onClick={confirmDeliver} autoFocus>
+            تأكيد التسليم
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="rounded-2xl border border-ink-100 bg-ink-50/70 p-3.5 text-sm">
+          <div className="font-bold text-ink-900">{order.customer_name ?? 'عميل'}</div>
+          <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+            <div>
+              <div className="text-ink-400">الإجمالي</div>
+              <div className="mt-0.5 font-bold text-ink-800 num">{formatEGP(order.suit_price)}</div>
+            </div>
+            <div>
+              <div className="text-ink-400">المدفوع</div>
+              <div className="mt-0.5 font-bold text-emerald-700 num">{formatEGP(order.paid)}</div>
+            </div>
+            <div>
+              <div className="text-ink-400">المتبقي</div>
+              <div className={cx('mt-0.5 font-bold num', remaining > 0 ? 'text-amber-700' : 'text-emerald-700')}>{formatEGP(remaining)}</div>
+            </div>
+          </div>
+        </div>
+
+        {remaining > 0 ? (
+          <Field
+            label="المبلغ المحصّل عند التسليم"
+            error={err ?? (invalid ? `لازم يكون بين 0 و ${formatEGP(remaining)}` : undefined)}
+            hint={
+              afterRemaining === 0
+                ? 'سداد كامل — المتبقي على العميل هيصبح صفر.'
+                : `دفعة جزئية — هيفضل متبقي على العميل ${formatEGP(afterRemaining)}.`
+            }
+          >
+            <NumInput suffix="ج.م" value={amountText} onChange={(e) => (setAmountText(e.target.value), setErr(null))} />
+          </Field>
+        ) : (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-sm font-semibold text-emerald-800">
+            الطلب مدفوع بالكامل — لا يوجد متبقي على العميل.
+          </div>
+        )}
+      </div>
+    </Modal>
   )
 }

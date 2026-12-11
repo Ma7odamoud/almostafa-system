@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 declare global {
   interface Window {
-    almostafa: { call: (method: string, arg?: unknown) => Promise<{ ok: boolean; data?: unknown; error?: string }> }
+    almostafa: {
+      call: (method: string, arg?: unknown) => Promise<{ ok: boolean; data?: unknown; error?: string }>
+      onSyncDataChanged?: (fn: () => void) => () => void
+    }
   }
 }
 

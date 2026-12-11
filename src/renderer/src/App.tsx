@@ -40,7 +40,7 @@ const NAV = [
 interface SyncLineStatus {
   pending: number
   conflict: number
-  lastPulledAt: string | null
+  lastDataChangeAt: string | null
   lastAttemptAt: string | null
   lastError: string | null
 }
@@ -48,17 +48,17 @@ interface SyncLineStatus {
 /** Shop computer: is everything in the cloud? Refreshes every 10 seconds. */
 function SyncLine({ initial }: { initial: NonNullable<AppStatus['sync']> }) {
   const [st, setSt] = useState<{ pending: number; conflict: number; online: boolean | null }>(initial)
-  const lastPullRef = useRef<string | null>(null)
+  const lastChangeRef = useRef<string | null>(null)
   useEffect(() => {
     let alive = true
     const tick = () =>
       api<SyncLineStatus | null>('sync.status')
         .then((r) => {
           if (!alive || !r) return
-          if (r.lastPulledAt && lastPullRef.current && r.lastPulledAt !== lastPullRef.current) {
-            notifyChanged()
+          if (r.lastDataChangeAt && r.lastDataChangeAt !== lastChangeRef.current) {
+            if (lastChangeRef.current !== null) notifyChanged()
+            lastChangeRef.current = r.lastDataChangeAt
           }
-          if (r.lastPulledAt) lastPullRef.current = r.lastPulledAt
           setSt({ pending: r.pending, conflict: r.conflict, online: r.lastAttemptAt ? !r.lastError : null })
         })
         .catch(() => undefined)
@@ -115,6 +115,11 @@ export function App() {
   const [splashMinDone, setSplashMinDone] = useState(() => prefersReducedMotion())
   const [splashVisible, setSplashVisible] = useState(() => !prefersReducedMotion())
   const [splashFading, setSplashFading] = useState(false)
+
+  useEffect(() => {
+    const off = window.almostafa?.onSyncDataChanged?.(() => notifyChanged())
+    return () => off?.()
+  }, [])
 
   useEffect(() => {
     if (prefersReducedMotion()) return
