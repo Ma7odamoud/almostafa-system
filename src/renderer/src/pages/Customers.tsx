@@ -226,8 +226,8 @@ function useRemoveCustomers() {
     try {
       const r = await api<CustomerRemoveResult>('customers.remove', { ids: list.map((c) => c.id) })
       notifyChanged()
-      if (r.kept.length && !r.deleted.length) toast(r.kept.length === 1 ? `ما اتمسحش: «${r.kept[0].name}» ${r.kept[0].reason}` : `ما اتمسحش حد: كلهم عليهم طلبات مفتوحة أو متبقي فلوس أو فواتير`, 'err')
-      else if (r.kept.length) toast(`اتمسح ${r.deleted.length} عميل، وفضل ${r.kept.length} عليهم طلبات مفتوحة أو فواتير`)
+      if (r.kept.length && !r.deleted.length) toast(r.kept.length === 1 ? `ما اتمسحش: «${r.kept[0].name}» ${r.kept[0].reason}` : `ما اتمسحش حد: كلهم عليهم طلبات مفتوحة أو متبقي فلوس`, 'err')
+      else if (r.kept.length) toast(`اتمسح ${r.deleted.length} عميل، وفضل ${r.kept.length} عليهم طلبات مفتوحة أو متبقي فلوس`)
       else toast(r.deleted.length === 1 ? 'العميل اتمسح' : `اتمسح ${r.deleted.length} عميل`)
       return r
     } catch (e) {

@@ -218,15 +218,25 @@ describe('an order from the app with several items', () => {
 })
 
 describe('deleting customers (duplicates)', () => {
-  it('several customers go at once from the shop and the cloud; one with orders stays', async () => {
+  const openAppId = 1733000000000888
+  let openCustId: number
+
+  it('several customers go at once from the shop and the cloud; one with an open/unpaid order stays', async () => {
     const a = (await recordOp(shop, 'customers.save', { name: 'مكرر ١', phone: '01550000001' }, 'SHOP', '0.1.0')) as { id: number }
     const b = (await recordOp(shop, 'customers.save', { name: 'مكرر ٢', phone: '01550000001' }, 'SHOP', '0.1.0')) as { id: number }
-    const withOrders = (await shop.customers.list({ search: 'محمود' })).rows[0]
+    openCustId = ((await recordOp(shop, 'customers.save', { name: 'عميل طلب شغال', phone: '01550000009', appId: openAppId }, 'SHOP', '0.1.0')) as { id: number }).id
+    await recordOp(
+      shop,
+      'tailoring.save',
+      { customerId: openCustId, orderDate: '2026-12-10', fabricSource: 'CUSTOMER', suitPrice: egp(2000), tailorFee: egp(400), deposit: egp(500) },
+      'SHOP',
+      '0.1.0'
+    )
     await engine.sendNow()
-    const r = (await recordOp(shop, 'customers.remove', { ids: [a.id, b.id, withOrders.id] }, 'SHOP', '0.1.0')) as { deleted: number[]; kept: { id: number; reason: string }[] }
+    const r = (await recordOp(shop, 'customers.remove', { ids: [a.id, b.id, openCustId] }, 'SHOP', '0.1.0')) as { deleted: number[]; kept: { id: number; reason: string }[] }
     expect(r.deleted.sort()).toEqual([a.id, b.id].sort())
     expect(r.kept).toHaveLength(1)
-    expect(r.kept[0]).toMatchObject({ id: withOrders.id })
+    expect(r.kept[0]).toMatchObject({ id: openCustId })
     expect(r.kept[0].reason).toContain('طلب تفصيل')
     await engine.sendNow()
     expect(await cloud.db.one('SELECT id FROM dbo.customers WHERE id IN (@a, @b)', { a: a.id, b: b.id })).toBeFalsy()
@@ -236,7 +246,7 @@ describe('deleting customers (duplicates)', () => {
     expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
   })
 
-  it('a customer deleted in the app goes from the system; one with orders is refused with the reason', async () => {
+  it('a customer deleted in the app goes from the system; one with an open/unpaid order is refused with the reason', async () => {
     const appId = 1733000000000999
     const saveId = await send('customer.save', { ...customer, appId, name: 'من الموبايل', phone: '01660000001' })
     await engine.sendNow()
@@ -253,12 +263,12 @@ describe('deleting customers (duplicates)', () => {
     await engine.sendNow()
     expect((await answer(again)).state).toBe('DONE')
 
-    const del2 = await send('customer.delete', { appId: customer.appId })
+    const del2 = await send('customer.delete', { appId: openAppId })
     await engine.sendNow()
     const a2 = await answer(del2)
     expect(a2.state).toBe('REJECTED')
     expect(a2.error).toContain('فضل في السيستم')
-    expect(await shop.db.one('SELECT id FROM dbo.customers WHERE app_id = @a', { a: customer.appId })).toBeTruthy()
+    expect(await shop.db.one('SELECT id FROM dbo.customers WHERE app_id = @a', { a: openAppId })).toBeTruthy()
     expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
   })
 })

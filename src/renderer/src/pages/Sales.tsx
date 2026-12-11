@@ -345,7 +345,7 @@ export function SaleDetail({ id, onClose }: { id: number; onClose: () => void })
         <div>العميل: <b>{s.customer_name ?? '—'}</b></div>
         <div>الموبايل: <b className="num">{s.customer_phone ?? '—'}</b></div>
       </div>
-      {isTailoring && <Notice tone="info">القماش ده جاي من طلب التفصيل {s.invoice_no} — ظاهر هنا بسعره عشان تتابع القماش الخارج في التفصيل، لكن مش متسجل كفاتورة بيع منفصلة وحسبته تبع التفصيل.</Notice>}
+      {isTailoring && <Notice tone="info">القماش ده جاي من طلب التفصيل {s.invoice_no} — ظاهر هنا بتكلفة المتر عشان تتابع القماش الخارج في التفصيل، لكن مش متسجل كفاتورة بيع منفصلة وحسبته تبع التفصيل.</Notice>}
       {s.reversal_of_id && <Notice tone="warn">هذه فاتورة إلغاء للفاتورة {s.reversal_of_no}. السبب: {s.reversal_reason}</Notice>}
       {s.reversed_by_id && <Notice tone="warn">تم إلغاء هذه الفاتورة بالقيد {s.reversed_by_no}. تبقى في سجل يومها الأصلي كما هي.</Notice>}
       <table className="tbl mt-3">

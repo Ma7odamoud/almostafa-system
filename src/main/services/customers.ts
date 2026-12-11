@@ -130,21 +130,30 @@ export class CustomerService {
           { id }
         )
         if (!c) continue
-        if (c.sales || c.open_orders || c.unpaid_orders) {
+        if (c.open_orders || c.unpaid_orders) {
           const why = [
             c.open_orders ? `${c.open_orders} طلب تفصيل مفتوح` : '',
-            !c.open_orders && c.unpaid_orders ? `${c.unpaid_orders} طلب تفصيل عليه باقي` : '',
-            c.sales ? `${c.sales} فاتورة بيع` : ''
+            !c.open_orders && c.unpaid_orders ? `${c.unpaid_orders} طلب تفصيل عليه باقي` : ''
           ]
             .filter(Boolean)
             .join(' و')
           out.kept.push({ id, name: c.name, reason: `عليه ${why}` })
           continue
         }
-        // preserve name and phone on finished/cancelled historical orders before removing the customer record
+        // preserve name and phone on finished/cancelled historical orders and paid sales before removing the customer record
         if (c.total_orders > 0) {
           await q.exec(
             `UPDATE dbo.tailoring_orders
+                SET customer_name = COALESCE(NULLIF(customer_name, N''), @name),
+                    customer_phone = COALESCE(NULLIF(customer_phone, N''), @phone),
+                    customer_id = NULL
+              WHERE customer_id = @id`,
+            { id, name: c.name, phone: c.phone }
+          )
+        }
+        if (c.sales > 0) {
+          await q.exec(
+            `UPDATE dbo.sales
                 SET customer_name = COALESCE(NULLIF(customer_name, N''), @name),
                     customer_phone = COALESCE(NULLIF(customer_phone, N''), @phone),
                     customer_id = NULL

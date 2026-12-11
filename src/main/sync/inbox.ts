@@ -214,12 +214,6 @@ async function deleteCustomer(s: Services, c: Rec, record: Recorder): Promise<{ 
   const appId = Number(c.appId)
   if (!id && Number.isSafeInteger(appId) && appId > 0) id = (await s.db.one<{ id: number }>('SELECT id FROM dbo.customers WHERE app_id = @a', { a: appId }))?.id ?? null
   if (!id) return { deleted: false, customerId: null } // already gone
-  const used = await s.db.one<{ orders: number; sales: number }>(
-    `SELECT (SELECT COUNT(*) FROM dbo.tailoring_orders WHERE customer_id = @id) AS orders,
-            (SELECT COUNT(*) FROM dbo.sales WHERE customer_id = @id) AS sales`,
-    { id }
-  )
-  if (used && (used.orders || used.sales)) throw new AppError('العميل ده اتمسح من البرنامج بس، وفضل في السيستم لأن عليه طلبات تفصيل أو فواتير')
   const r = (await record('customers.remove', { ids: [id] })) as { kept: { reason: string }[] }
   if (r.kept.length) throw new AppError(`العميل ده اتمسح من البرنامج بس، وفضل في السيستم لأن ${r.kept[0].reason}`)
   return { deleted: true, customerId: id }
@@ -232,7 +226,7 @@ async function orderResult(s: Services, orderId: number, customerId: number | nu
 
 async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
   const deposit = piasters(p.deposit ?? p.paid, 'المدفوع')
-  const orderDate = isoDate(p.orderDate) ?? today()
+  const orderDate = isoDate(p.orderDate ?? p.date) ?? today()
   const done = await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: msgId })
   if (done) {
     // If an order was already recorded but somehow missed its deposit, ensure the deposit is recorded once
