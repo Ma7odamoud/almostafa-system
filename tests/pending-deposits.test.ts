@@ -17,6 +17,7 @@ describe('full system & mobile-app integration audit', () => {
   let engine: SyncEngine
   let woolId: number
   let linenId: number
+  let dataChangedEvents = 0
 
   async function sendFromPhone(kind: string, payload: unknown, msgId = randomUUID()): Promise<string> {
     await cloud.db.exec('INSERT INTO dbo.app_inbox(msg_id, device, kind, payload) VALUES (@id, @d, @k, @p)', {
@@ -58,7 +59,9 @@ describe('full system & mobile-app integration audit', () => {
     expect((await c.uploadFrom(shop.db, SHOP_DB.database, UPLOAD_CONFIRM_WORD)).equal).toBe(true)
     await c.close()
 
-    engine = new SyncEngine(() => shop, () => CLOUD_DB, '0.1.0')
+    engine = new SyncEngine(() => shop, () => CLOUD_DB, '0.1.0', () => {
+      dataChangedEvents++
+    })
     await engine.start(SHOP_DB.database)
   }, 180_000)
 
@@ -302,6 +305,66 @@ describe('full system & mobile-app integration audit', () => {
     const syncFinal = await engine.sendNow()
     expect(syncFinal.stoppedReason).toBeNull()
     expect(syncFinal.conflicts).toBe(0)
+    expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
+  })
+
+  it('4. dashboard delivery supports full & partial payment, removes order from due(), and live sync fires onDataChanged only on real incoming changes', async () => {
+    const oPartial = (await recordOp(
+      shop,
+      'tailoring.save',
+      {
+        customerName: 'عميل تسليم جزئي',
+        orderDate: '2026-12-08',
+        dueDate: '2026-12-09',
+        fabricSource: 'CUSTOMER',
+        lines: [],
+        suitPrice: egp(3000),
+        tailorFee: egp(500),
+        deposit: egp(1000)
+      },
+      'SHOP',
+      '0.1.0'
+    )) as { id: number }
+
+    // Appears in due orders list before delivery
+    expect((await shop.tailoring.due(3)).some((x) => x.id === oPartial.id)).toBe(true)
+
+    // Deliver from Dashboard with partial payment (1200 of 2000 remaining -> 800 remains unpaid on order)
+    await recordOp(shop, 'tailoring.status', { id: oPartial.id, status: 'DELIVERED', date: '2026-12-09' }, 'SHOP', '0.1.0')
+    await recordOp(shop, 'tailoring.payment', { id: oPartial.id, date: '2026-12-09', kind: 'PAYMENT', amount: egp(1200), note: 'دفعة عند التسليم' }, 'SHOP', '0.1.0')
+
+    // Removed from due() immediately, status DELIVERED, remaining accurately 800 EGP
+    expect((await shop.tailoring.due(3)).some((x) => x.id === oPartial.id)).toBe(false)
+    const afterPartial = await shop.tailoring.get(oPartial.id)
+    expect(afterPartial).toMatchObject({ status: 'DELIVERED', paid: egp(2200), remaining: egp(800) })
+
+    // Idle sync pass must NOT trigger onDataChanged
+    await engine.sendNow()
+    const beforeIdle = dataChangedEvents
+    await engine.sendNow()
+    expect(dataChangedEvents).toBe(beforeIdle)
+
+    // Incoming mobile order + delivery MUST trigger onDataChanged & update status().lastDataChangeAt
+    const msgId = await sendFromPhone('order.create', {
+      customer: { appId: 8802, name: 'عميل تسليم موبايل', phone: '01088990011' },
+      orderDate: '2026-12-09',
+      dueDate: '2026-12-10',
+      deposit: 500,
+      items: [{ itemType: 'بدلة', fabricSource: 'CUSTOMER', fabricName: 'قماش عميل', meters: 3, price: 2500, tailorFee: 500 }]
+    })
+    await engine.sendNow()
+    expect(dataChangedEvents).toBe(beforeIdle + 1)
+
+    await sendFromPhone('order.deliver', { orderMsgId: msgId, date: '2026-12-10' })
+    await engine.sendNow()
+    expect(dataChangedEvents).toBe(beforeIdle + 2)
+    expect((await engine.status()).lastDataChangeAt).toBeTruthy()
+
+    const mobOrder = await cloud.db.one<{ status: string; paid: number; remaining: number }>(
+      'SELECT status, paid, remaining FROM dbo.v_app_orders WHERE app_msg_id = @m',
+      { m: msgId }
+    )
+    expect(mobOrder).toEqual({ status: 'DELIVERED', paid: egp(2500), remaining: 0 })
     expect(await snapshot(cloud.db)).toEqual(await snapshot(shop.db))
   })
 })

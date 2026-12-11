@@ -22,6 +22,7 @@ export interface SyncStatus extends QueueCounts {
   recording: boolean
   lastSentAt: string | null
   lastPulledAt: string | null
+  lastDataChangeAt: string | null
   lastAttemptAt: string | null
   lastError: string | null
   sending: boolean
@@ -31,6 +32,7 @@ export class SyncEngine {
   private cloud: Services | null = null
   private sending: Promise<SyncResult> | null = null
   private lastPulledAt: string | null = null
+  private lastDataChangeAt: string | null = null
   private again = false
   private lastAttemptAt: string | null = null
   private lastError: string | null = null
@@ -40,7 +42,8 @@ export class SyncEngine {
   constructor(
     private readonly shop: () => Services | null,
     private readonly cloudCfg: () => DbConfig | null,
-    private readonly appVersion: string | null
+    private readonly appVersion: string | null,
+    private readonly onDataChanged?: () => void
   ) {}
 
   async status(): Promise<SyncStatus> {
@@ -61,6 +64,7 @@ export class SyncEngine {
       recording: r?.rec === '1',
       lastSentAt: r?.at ?? null,
       lastPulledAt: this.lastPulledAt,
+      lastDataChangeAt: this.lastDataChangeAt,
       lastAttemptAt: this.lastAttemptAt,
       lastError: this.lastError,
       sending: !!this.sending
@@ -174,6 +178,10 @@ export class SyncEngine {
       // the shop's own changes went first; now what changed in the cloud comes back
       const pulled = await pullChanges(s, cloud)
       if (!pulled.waitingForQueue) this.lastPulledAt = new Date().toISOString()
+      if ((inbox?.done ?? 0) > 0 || pulled.rows > 0 || pulled.deleted > 0) {
+        this.lastDataChangeAt = new Date().toISOString()
+        this.onDataChanged?.()
+      }
       this.failures = 0
       return { ...r, pulled, inbox }
     } catch (e) {

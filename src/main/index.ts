@@ -47,7 +47,10 @@ function safeCloudConfig(): ReturnType<typeof cloudDbConfig> {
 const sync = new SyncEngine(
   () => (config.mode === 'local' ? services : null),
   safeCloudConfig,
-  app.getVersion()
+  app.getVersion(),
+  () => {
+    if (win && !win.isDestroyed()) win.webContents.send('sync:data-changed')
+  }
 )
 
 /** Runs a step while new changes are held back (they could be lost between the copy and the queue). */
@@ -99,7 +102,10 @@ async function connect(): Promise<void> {
       syncRecording = config.mode === 'local' && !process.env.ALMOSTAFA_DB && (await isRecording(services.db))
       homeCanWrite = config.mode === 'cloud' && (await shopIsSyncing(services.db))
       log('connected', config.mode, config.mode === 'cloud' ? config.cloud?.database : `${config.server} ${config.database}`)
-      if (config.mode === 'local') setTimeout(() => void startupBackup(), 30_000)
+      if (config.mode === 'local') {
+        if (syncRecording) setTimeout(() => { if (services && syncRecording && config.mode === 'local' && !syncBusy) sync.kick() }, 3_000)
+        setTimeout(() => void startupBackup(), 30_000)
+      }
     } catch (e) {
       connectError = (e as Error).message
       services = null
@@ -180,10 +186,10 @@ async function dailyCloud(): Promise<void> {
 }
 setInterval(() => void dailyCloud(), 60 * 60_000)
 
-// sends anything still waiting, and tells the cloud the shop is online (every minute)
+// sends anything still waiting and picks up incoming mobile deliveries/orders (every 20 seconds)
 setInterval(() => {
   if (services && syncRecording && config.mode === 'local' && !syncBusy) sync.kick()
-}, 60_000)
+}, 20_000)
 
 async function status(): Promise<AppStatus> {
   if (connecting) await connecting
