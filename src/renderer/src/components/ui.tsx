@@ -132,13 +132,13 @@ export function Stat({
     navy: 'text-navy-600'
   }
   return (
-    <div className="rounded-xl border border-ink-200 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,.04)]">
-      <div className="flex items-center justify-between text-[13px] font-semibold text-ink-500">
-        <span>{label}</span>
-        {icon && <span className="text-ink-300">{icon}</span>}
+    <div className="min-w-0 overflow-hidden rounded-xl border border-ink-200 bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,.04)]">
+      <div className="flex items-start justify-between gap-2 text-[13px] font-semibold text-ink-500">
+        <span className="min-w-0 leading-snug">{label}</span>
+        {icon && <span className="mt-0.5 shrink-0 text-ink-300">{icon}</span>}
       </div>
-      <div className={cx('mt-2 text-[22px] font-bold leading-tight num text-right', tones[tone])}>{value}</div>
-      {sub && <div className="mt-1 text-xs text-ink-400">{sub}</div>}
+      <div className={cx('mt-2.5 text-[20px] xl:text-[22px] font-bold leading-tight num text-right break-words', tones[tone])}>{value}</div>
+      {sub && <div className="mt-1.5 text-xs leading-relaxed text-ink-400 break-words">{sub}</div>}
     </div>
   )
 }
