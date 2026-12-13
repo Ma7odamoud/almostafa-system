@@ -57,18 +57,35 @@ export class ReportService {
     return buildSummary(from, to, r!)
   }
 
-  /** Deposits and payments held on tailoring orders until completed/delivered AND fully paid. */
-  async pendingDeposits(): Promise<{ amount: number; remaining: number; orderCount: number }> {
-    const r = await this.db.one<{ amount: number; remaining: number; orderCount: number }>(
+  /** Deposits and remaining balances across ALL open/unsettled tailoring orders (including orders with paid = 0). */
+  async pendingDeposits(): Promise<{
+    amount: number
+    remaining: number
+    orderCount: number
+    depositOrderCount: number
+    undatedCount: number
+    undatedRemaining: number
+  }> {
+    const r = await this.db.one<{
+      amount: number
+      remaining: number
+      orderCount: number
+      depositOrderCount: number
+      undatedCount: number
+      undatedRemaining: number
+    }>(
       `SELECT ISNULL(SUM(o.paid), 0) AS amount,
               ISNULL(SUM(CASE WHEN o.remaining > 0 THEN o.remaining ELSE 0 END), 0) AS remaining,
-              COUNT(*) AS orderCount
+              COUNT(*) AS orderCount,
+              ISNULL(SUM(CASE WHEN o.paid > 0 THEN 1 ELSE 0 END), 0) AS depositOrderCount,
+              ISNULL(SUM(CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END), 0) AS undatedCount,
+              ISNULL(SUM(CASE WHEN t.due_date IS NULL AND o.remaining > 0 THEN o.remaining ELSE 0 END), 0) AS undatedRemaining
          FROM dbo.v_app_orders o
+         JOIN dbo.tailoring_orders t ON t.id = o.id
         WHERE o.status <> 'CANCELLED'
-          AND NOT (o.status IN ('COMPLETED', 'DELIVERED') AND o.remaining <= 0)
-          AND o.paid > 0`
+          AND NOT (o.status IN ('COMPLETED', 'DELIVERED') AND o.remaining <= 0)`
     )
-    return r ?? { amount: 0, remaining: 0, orderCount: 0 }
+    return r ?? { amount: 0, remaining: 0, orderCount: 0, depositOrderCount: 0, undatedCount: 0, undatedRemaining: 0 }
   }
 
   private bucketExpr(bucket: 'day' | 'week' | 'month' | 'year'): string {

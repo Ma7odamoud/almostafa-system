@@ -248,6 +248,8 @@ export interface TailoringOrder {
   from_app?: number
   item_count?: number
   item_types?: string | null
+  customer_open_orders?: number
+  customer_remaining?: number
   items?: TailoringItem[]
   lines?: TailoringLine[]
   entries?: TailoringEntry[]
@@ -381,7 +383,14 @@ export interface Dashboard {
   lowStock: Fabric[]
   dueOrders: TailoringOrder[]
   openOrdersCount: number
-  pendingDeposits: { amount: number; remaining: number; orderCount: number }
+  pendingDeposits: {
+    amount: number
+    remaining: number
+    orderCount: number
+    depositOrderCount: number
+    undatedCount: number
+    undatedRemaining: number
+  }
 }
 
 export type TransactionType = 'SALE' | 'TAILORING' | 'EXPENSE' | 'PURCHASE' | 'ADJUSTMENT' | 'PAYMENT'

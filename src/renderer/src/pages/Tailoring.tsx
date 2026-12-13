@@ -610,7 +610,7 @@ export function ItemsOrderForm({ order, customer, onClose, onSaved }: { order?: 
         <Field label="تاريخ الطلب">
           <Input type="date" value={v.orderDate} onChange={set('orderDate')} />
         </Field>
-        <Field label="تاريخ التسليم المتوقع">
+        <Field label="تاريخ التسليم المتوقع" hint={!order ? 'لو اتساب فاضي بيتسجل تلقائياً بعد 3 أيام' : undefined}>
           <Input type="date" value={v.dueDate} onChange={set('dueDate')} />
         </Field>
         <Field label="تكاليف إضافية" hint="زراير، بطانة مشتراة، ...">
@@ -661,7 +661,7 @@ export function ItemsOrderForm({ order, customer, onClose, onSaved }: { order?: 
 }
 
 // ---------------------------------------------------------------- detail
-function OrderDetail({ id, onClose, onEdit }: { id: number; onClose: () => void; onEdit: (o: TailoringOrder) => void }) {
+function OrderDetail({ id, onClose, onEdit, closeOnEdit = true }: { id: number; onClose: () => void; onEdit: (o: TailoringOrder) => void; closeOnEdit?: boolean }) {
   const { data: o, reload } = useAsync(() => api<TailoringOrder>('tailoring.get', id), [id])
   const [panel, setPanel] = useState<'payment' | 'adjust' | 'cancel' | null>(null)
   const [date, setDate] = useState(today())
@@ -739,7 +739,13 @@ function OrderDetail({ id, onClose, onEdit }: { id: number; onClose: () => void;
             دفعة
           </Button>
           {openOrder && (
-            <Button icon={<Pencil className="size-4" />} onClick={() => (onClose(), onEdit(o))}>
+            <Button
+              icon={<Pencil className="size-4" />}
+              onClick={() => {
+                if (closeOnEdit) onClose()
+                onEdit(o)
+              }}
+            >
               تعديل
             </Button>
           )}
@@ -907,39 +913,65 @@ function Box({ label, v, text, tone }: { label: string; v?: number; text?: strin
 }
 
 function PaymentPanel({ order, date, onDone }: { order: TailoringOrder; date: string; onDone: () => void }) {
-  const [kind, setKind] = useState<'PAYMENT' | 'DEPOSIT' | 'REFUND'>(order.remaining > 0 ? 'PAYMENT' : 'REFUND')
-  const [amount, setAmount] = useState(order.remaining > 0 ? toInputEGP(order.remaining) : '')
+  const [kind, setKind] = useState<'SET_PAID' | 'PAYMENT' | 'DEPOSIT' | 'REFUND'>('SET_PAID')
+  const [amount, setAmount] = useState(toInputEGP(order.paid))
   const [note, setNote] = useState('')
   const { busy, run } = useAction()
+  const due = order.paid + order.remaining
+  const handleKindChange = (next: 'SET_PAID' | 'PAYMENT' | 'DEPOSIT' | 'REFUND') => {
+    setKind(next)
+    if (next === 'SET_PAID') setAmount(toInputEGP(order.paid))
+    else if (next === 'REFUND') setAmount('')
+    else setAmount(order.remaining > 0 ? toInputEGP(order.remaining) : '')
+  }
   return (
     <div className="mb-4 flex flex-wrap items-end gap-2 rounded-lg border border-sky-200 bg-sky-50/50 p-3">
-      <Field label="النوع">
-        <Select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className="w-36">
-          <option value="PAYMENT">دفعة</option>
-          <option value="DEPOSIT">عربون</option>
+      <Field label="الإجراء">
+        <Select value={kind} onChange={(e) => handleKindChange(e.target.value as typeof kind)} className="w-44">
+          <option value="SET_PAID">تعديل إجمالي المدفوع</option>
+          <option value="PAYMENT">إضافة دفعة</option>
+          <option value="DEPOSIT">إضافة عربون</option>
           <option value="REFUND">رد مبلغ للعميل</option>
         </Select>
       </Field>
-      <Field label="المبلغ">
-        <NumInput suffix="ج.م" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-40" />
+      <Field label={kind === 'SET_PAID' ? `المدفوع الجديد (الحالي ${formatEGP(order.paid)})` : 'المبلغ'}>
+        <NumInput suffix="ج.م" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-44" />
       </Field>
       <Field label="ملاحظة" className="flex-1">
-        <Input value={note} onChange={(e) => setNote(e.target.value)} />
+        <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={kind === 'SET_PAID' ? 'تعديل المبلغ المدفوع' : ''} />
       </Field>
       <Button
         variant="primary"
         loading={busy}
         onClick={() =>
           run(async () => {
-            await api('tailoring.payment', { id: order.id, date, kind, amount: parseEGP(amount, 'المبلغ'), note: note || null })
+            if (kind === 'SET_PAID') {
+              const target = amount.trim() === '' ? 0 : parseEGP(amount, 'المدفوع الجديد')
+              if (target > due) throw new Error(`المدفوع الجديد أكبر من سعر الطلب (${formatEGP(due)})`)
+              const diff = target - order.paid
+              if (diff === 0) throw new Error('المبلغ المدفوع هو نفسه الحالي بالفعل')
+              await api('tailoring.payment', {
+                id: order.id,
+                date,
+                kind: diff > 0 ? 'PAYMENT' : 'REFUND',
+                amount: Math.abs(diff),
+                note: note || 'تعديل إجمالي المدفوع'
+              })
+            } else {
+              await api('tailoring.payment', { id: order.id, date, kind, amount: parseEGP(amount, 'المبلغ'), note: note || null })
+            }
             notifyChanged()
             onDone()
-          }, 'تم تسجيل الدفعة')
+          }, kind === 'SET_PAID' ? 'تم تعديل إجمالي المدفوع' : 'تم تسجيل الدفعة')
         }
       >
-        تسجيل
+        حفظ
       </Button>
-      <div className="w-full text-xs text-ink-500">المدفوعات حركة نقدية فقط ولا تغير ربح الطلب.</div>
+      <div className="w-full text-xs text-ink-500">
+        {kind === 'SET_PAID'
+          ? `اكتب إجمالي المبلغ اللي العميل دفعه فعلاً (من 0 لحد ${formatEGP(due)}) والسيستم هيحسب الفرق تلقائياً.`
+          : 'المدفوعات حركة نقدية فقط ولا تغير ربح الطلب.'}
+      </div>
     </div>
   )
 }
@@ -1041,7 +1073,15 @@ function CancelPanel({ order, date, onDone }: { order: TailoringOrder; date: str
   )
 }
 
-/** Order detail opened from other screens (history); editing is done from the tailoring page. */
+/** Order detail opened from other screens (Customers / Transactions): supports full editing of every suit, price, paid amount, and status. */
 export function OrderDetailStandalone({ id, onClose }: { id: number; onClose: () => void }) {
-  return <OrderDetail id={id} onClose={onClose} onEdit={() => undefined} />
+  const [editing, setEditing] = useState<TailoringOrder | null>(null)
+  if (editing) {
+    return (editing.items?.length ?? 0) > 0 ? (
+      <ItemsOrderForm order={editing} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} />
+    ) : (
+      <OrderForm order={editing} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} />
+    )
+  }
+  return <OrderDetail id={id} onClose={onClose} onEdit={(o) => setEditing(o)} closeOnEdit={false} />
 }

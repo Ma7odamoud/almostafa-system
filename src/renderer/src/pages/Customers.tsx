@@ -445,7 +445,7 @@ function CustomerDetail({ id, onClose, onEdit, onNewOrder, onRemove }: { id: num
         </div>
       )}
 
-      <h4 className="mb-2 font-bold">طلبات التفصيل</h4>
+      <h4 className="mb-2 font-bold">طلبات التفصيل <span className="text-xs font-normal text-ink-400">(اضغط على أي طلب لتعديل السعر أو سعر كل بدلة أو المدفوع أو التسليم)</span></h4>
       {!orders.data ? (
         <Loading />
       ) : !orders.data.rows.length ? (
@@ -457,10 +457,12 @@ function CustomerDetail({ id, onClose, onEdit, onNewOrder, onRemove }: { id: num
               <th>الطلب</th>
               <th>القطع</th>
               <th>تاريخ الطلب</th>
+              <th>التسليم</th>
               <th>السعر</th>
               <th>المدفوع</th>
               <th>المتبقي</th>
               <th>الحالة</th>
+              <th className="w-24">تحكم</th>
             </tr>
           </thead>
           <tbody>
@@ -469,10 +471,16 @@ function CustomerDetail({ id, onClose, onEdit, onNewOrder, onRemove }: { id: num
                 <td className="num font-semibold">{o.order_no}</td>
                 <td>{o.item_types || o.description || '—'}</td>
                 <td className="num text-ink-500">{o.order_date}</td>
+                <td className="num text-ink-500">{o.due_date ?? '—'}</td>
                 <td><Money v={o.suit_price} /></td>
                 <td><Money v={o.paid} /></td>
                 <td>{o.remaining > 0 ? <Money v={o.remaining} className="font-semibold text-amber-700" /> : <span className="text-ink-300">—</span>}</td>
                 <td><Badge tone={STATUS_TONE[o.status]}>{STATUS_LABEL[o.status]}</Badge></td>
+                <td onClick={(e) => e.stopPropagation()}>
+                  <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={() => setOrder(o.id)}>
+                    تحكم
+                  </Button>
+                </td>
               </tr>
             ))}
           </tbody>

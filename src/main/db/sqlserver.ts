@@ -38,6 +38,8 @@ export interface Queryable {
 export interface TxObserver {
   begin(q: Queryable): Promise<void>
   beforeCommit(q: Queryable): Promise<void>
+  /** Called before retrying a transaction that rolled back due to a transient deadlock. */
+  reset?(): void
 }
 
 let observerSource: () => TxObserver | undefined = () => undefined
@@ -89,9 +91,37 @@ function normalize(rs: sql.IRecordSet<Record<string, unknown>>): Record<string, 
   })
 }
 
+/** True when SQL Server aborted the request/transaction as a deadlock victim (error 1205). */
+export function isDeadlockError(e: unknown): boolean {
+  if (!e || e instanceof AppError) return false
+  const err = e as { number?: number; message?: string; originalError?: { number?: number; info?: { number?: number; message?: string } } }
+  const num = err.number ?? err.originalError?.number ?? err.originalError?.info?.number
+  if (num === 1205) return true
+  const msg = err.message ?? err.originalError?.info?.message ?? ''
+  return /deadlock|was deadlocked/i.test(msg)
+}
+
+/** Retries transient SQL Server deadlocks (1205) with short exponential backoff + jitter. */
+export async function withDeadlockRetry<T>(fn: () => Promise<T>, maxRetries = 3, baseDelayMs = 80): Promise<T> {
+  let attempt = 0
+  while (true) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (!isDeadlockError(e) || attempt >= maxRetries) throw e
+      attempt++
+      if (baseDelayMs > 0) {
+        const delay = baseDelayMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 40)
+        await new Promise((resolve) => setTimeout(resolve, delay))
+      }
+    }
+  }
+}
+
 /** Translate SQL Server errors into friendly Arabic messages. */
 export function translateSqlError(e: unknown): Error {
   if (e instanceof AppError) return e
+  if (isDeadlockError(e)) return new AppError('قاعدة البيانات مشغولة بعملية أخرى الآن — أعد المحاولة')
   const err = e as { number?: number; message?: string; originalError?: { info?: { number?: number; message?: string } } }
   const num = err.number ?? err.originalError?.info?.number
   const msg = err.message ?? String(e)
@@ -113,21 +143,30 @@ export function translateSqlError(e: unknown): Error {
 }
 
 class Runner implements Queryable {
-  constructor(protected target: () => sql.ConnectionPool | sql.Transaction) {}
+  constructor(
+    protected target: () => sql.ConnectionPool | sql.Transaction,
+    private readonly retryDeadlock = true
+  ) {}
 
   protected request(): sql.Request {
     return new sql.Request(this.target() as sql.ConnectionPool)
   }
 
-  async query<T = Record<string, unknown>>(text: string, params?: Params): Promise<T[]> {
-    const req = this.request()
-    bind(req, params)
+  private async runStatement<T>(fn: () => Promise<T>): Promise<T> {
     try {
+      return this.retryDeadlock ? await withDeadlockRetry(fn) : await fn()
+    } catch (e) {
+      throw this.retryDeadlock ? translateSqlError(e) : e
+    }
+  }
+
+  async query<T = Record<string, unknown>>(text: string, params?: Params): Promise<T[]> {
+    return this.runStatement(async () => {
+      const req = this.request()
+      bind(req, params)
       const r = await req.query(text)
       return (r.recordset ? normalize(r.recordset) : []) as T[]
-    } catch (e) {
-      throw translateSqlError(e)
-    }
+    })
   }
 
   async one<T = Record<string, unknown>>(text: string, params?: Params): Promise<T | undefined> {
@@ -136,26 +175,22 @@ class Runner implements Queryable {
   }
 
   async multi(text: string, params?: Params): Promise<Record<string, unknown>[][]> {
-    const req = this.request()
-    bind(req, params)
-    try {
+    return this.runStatement(async () => {
+      const req = this.request()
+      bind(req, params)
       const r = await req.query(text)
       const sets = (r.recordsets ?? []) as unknown as sql.IRecordSet<Record<string, unknown>>[]
       return sets.map(normalize)
-    } catch (e) {
-      throw translateSqlError(e)
-    }
+    })
   }
 
   async exec(text: string, params?: Params): Promise<number> {
-    const req = this.request()
-    bind(req, params)
-    try {
+    return this.runStatement(async () => {
+      const req = this.request()
+      bind(req, params)
       const r = await req.query(text)
       return r.rowsAffected.reduce((a, b) => a + b, 0)
-    } catch (e) {
-      throw translateSqlError(e)
-    }
+    })
   }
 }
 
@@ -285,26 +320,33 @@ export class Database extends Runner {
   tx<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
     const observer = observerSource()
     const run = async (): Promise<T> => {
-      const t = new sql.Transaction(this.pool)
-      await t.begin(sql.ISOLATION_LEVEL.READ_COMMITTED)
-      let done = false
-      t.on('rollback', () => (done = true))
       try {
-        const q = new Runner(() => t)
-        if (observer) await observer.begin(q)
-        const result = await fn(q)
-        if (observer) await observer.beforeCommit(q)
-        await t.commit()
-        done = true
-        return result
-      } catch (e) {
-        if (!done) {
+        return await withDeadlockRetry(async () => {
+          const t = new sql.Transaction(this.pool)
+          await t.begin(sql.ISOLATION_LEVEL.READ_COMMITTED)
+          let done = false
+          t.on('rollback', () => (done = true))
           try {
-            await t.rollback()
-          } catch {
-            /* already rolled back by SQL Server (XACT_ABORT) */
+            const q = new Runner(() => t, false)
+            if (observer) await observer.begin(q)
+            const result = await fn(q)
+            if (observer) await observer.beforeCommit(q)
+            await t.commit()
+            done = true
+            return result
+          } catch (e) {
+            if (!done) {
+              try {
+                await t.rollback()
+              } catch {
+                /* already rolled back by SQL Server (XACT_ABORT) */
+              }
+            }
+            if (isDeadlockError(e)) observer?.reset?.()
+            throw e
           }
-        }
+        })
+      } catch (e) {
         throw translateSqlError(e)
       }
     }

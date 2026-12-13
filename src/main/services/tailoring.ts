@@ -7,6 +7,7 @@ import {
   TailoringPaymentInput,
   TailoringStatusInput
 } from '@shared/contracts'
+import { addDays } from '@shared/dates'
 import { perMeter } from '@shared/money'
 import type { Paged, TailoringEntry, TailoringItem, TailoringLine, TailoringOrder, TailoringPayment, TailoringStatus } from '@shared/types'
 import { AppError, type Database, type Queryable } from '../db/sqlserver'
@@ -126,6 +127,23 @@ export class TailoringService {
         if (done) return done.id // the same order from the customers app, already recorded
       }
       const customerId = await ensureCustomer(q, d.customerId, d.customerName, d.customerPhone)
+      let effectiveDueDate: string | null = d.dueDate ?? null
+      if (!d.id && !effectiveDueDate) {
+        // If this customer already has an open order on the same day with a delivery date, inherit it; otherwise default to +3 days
+        if (customerId) {
+          const sibling = await q.one<{ due_date: string }>(
+            `SELECT TOP 1 CONVERT(CHAR(10), due_date, 23) AS due_date
+               FROM dbo.tailoring_orders
+              WHERE customer_id = @cid AND order_date = @od AND due_date IS NOT NULL
+                AND status IN ('PENDING','IN_PROGRESS','COMPLETED')
+              ORDER BY id DESC`,
+            { cid: customerId, od: d.orderDate }
+          )
+          effectiveDueDate = sibling?.due_date ?? addDays(d.orderDate, 3)
+        } else {
+          effectiveDueDate = addDays(d.orderDate, 3)
+        }
+      }
       let orderId: number
       if (d.id) {
         const o = await lockOrder(q, d.id)
@@ -147,7 +165,7 @@ export class TailoringService {
             fee: d.tailorFee,
             extra: d.extraCosts,
             od: d.orderDate,
-            dd: d.dueDate ?? null,
+            dd: effectiveDueDate,
             m: d.measurements,
             n: d.notes
           }
@@ -183,7 +201,7 @@ export class TailoringService {
           extra_costs: d.extraCosts,
           status: 'PENDING',
           order_date: d.orderDate,
-          due_date: d.dueDate ?? null,
+          due_date: effectiveDueDate,
           measurements: d.measurements,
           notes: d.notes,
           app_msg_id: d.appMsgId ?? null
@@ -194,6 +212,16 @@ export class TailoringService {
           await insertRow(q, 'tailoring_payments', { order_id: orderId, business_date: d.orderDate, kind: 'DEPOSIT', amount: d.deposit, note: 'عربون' })
         }
         await audit(q, 'CREATE', 'tailoring', orderId, d)
+      }
+      // If a delivery date was set, apply it automatically to any other open orders for the same customer on the same day that lack a delivery date
+      if (customerId && effectiveDueDate) {
+        await q.exec(
+          `UPDATE dbo.tailoring_orders
+              SET due_date = @dd, updated_at = ${sqlNow()}
+            WHERE customer_id = @cid AND order_date = @od AND id <> @id
+              AND status IN ('PENDING','IN_PROGRESS','COMPLETED') AND due_date IS NULL`,
+          { dd: effectiveDueDate, cid: customerId, od: d.orderDate, id: orderId }
+        )
       }
       return orderId
     })
@@ -529,6 +557,28 @@ export class TailoringService {
           AND o.due_date <= DATEADD(day, @d, CAST(GETDATE() AS DATE)) ORDER BY o.due_date`,
       { d: days }
     )
-    return rows.map(finalize)
+    const orders = rows.map(finalize)
+    const cids = [...new Set(orders.map((o) => o.customer_id).filter((x): x is number => x != null && x > 0))]
+    if (cids.length) {
+      const totals = await this.db.query<{ customer_id: number; open_orders: number; remaining: number }>(
+        `SELECT o.customer_id,
+                COUNT(*) AS open_orders,
+                ISNULL(SUM(CASE WHEN o.remaining > 0 THEN o.remaining ELSE 0 END), 0) AS remaining
+           FROM dbo.v_app_orders o
+          WHERE o.customer_id IN (${cids.join(',')})
+            AND o.status <> 'CANCELLED'
+            AND NOT (o.status IN ('COMPLETED', 'DELIVERED') AND o.remaining <= 0)
+          GROUP BY o.customer_id`
+      )
+      const byCid = new Map(totals.map((t) => [t.customer_id, t]))
+      for (const o of orders) {
+        const ct = o.customer_id ? byCid.get(o.customer_id) : undefined
+        if (ct) {
+          o.customer_open_orders = ct.open_orders
+          o.customer_remaining = ct.remaining
+        }
+      }
+    }
+    return orders
   }
 }
