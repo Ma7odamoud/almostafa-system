@@ -382,10 +382,73 @@ export class TailoringService {
     await this.db.tx(async (q) => {
       const o = await lockOrder(q, d.id)
       if (o.status === 'CANCELLED') throw new AppError('الطلب ملغي بالفعل')
-      if (o.status === 'COMPLETED' || o.status === 'DELIVERED') {
-        throw new AppError('لا يمكن إلغاء طلب مكتمل. استخدم "تسوية" لتسجيل مرتجع أو خصم دون المساس بالسجلات السابقة.')
-      }
       if (d.date < o.order_date) throw new AppError('تاريخ الإلغاء قبل تاريخ الطلب')
+      if (o.status === 'COMPLETED' || o.status === 'DELIVERED') {
+        if (o.completed_date && d.date < o.completed_date) throw new AppError('تاريخ العكس قبل تاريخ اكتمال الطلب')
+        const lines = await q.query<{ id: number; fabric_id: number; qty: number; state: string; cost: number | null }>(
+          `SELECT id, fabric_id, qty, state, cost FROM dbo.tailoring_fabric_lines WHERE order_id=@id AND state = 'CONSUMED'`,
+          { id: o.id }
+        )
+        const tot = await q.one<{ r: number; fc: number; tc: number }>(
+          `SELECT ISNULL(SUM(revenue),0) AS r, ISNULL(SUM(fabric_cost),0) AS fc, ISNULL(SUM(tailoring_cost),0) AS tc
+             FROM dbo.tailoring_entries WHERE order_id=@id`,
+          { id: o.id }
+        )
+        const paid = (await q.one<{ p: number }>('SELECT ISNULL(SUM(amount),0) AS p FROM dbo.tailoring_payments WHERE order_id=@id', { id: o.id }))!.p
+        if (!lines.length && tot!.r === 0 && tot!.fc === 0 && tot!.tc === 0 && paid === 0) {
+          throw new AppError('تم عكس وإلغاء هذا الطلب بالفعل')
+        }
+        // 1) Return consumed store fabric back to warehouse stock at its exact consumed cost
+        for (const l of lines) {
+          await moveStock(q, {
+            fabricId: l.fabric_id,
+            kind: 'TAILORING_RETURN',
+            qtyDelta: l.qty,
+            valueDelta: l.cost ?? 0,
+            date: d.date,
+            refType: 'TAILORING',
+            refId: o.id,
+            note: `إرجاع قماش عند عكس طلب ${o.order_no}`
+          })
+          await q.exec(`UPDATE dbo.tailoring_fabric_lines SET state='RETURNED' WHERE id=@id`, { id: l.id })
+        }
+        // 2) Reverse revenue, fabric_cost, tailoring_cost, and profit back to 0
+        if (tot!.r !== 0 || tot!.fc !== 0 || tot!.tc !== 0) {
+          const rev = -tot!.r
+          const fc = -tot!.fc
+          const tc = -tot!.tc
+          await insertRow(q, 'tailoring_entries', {
+            order_id: o.id,
+            business_date: d.date,
+            kind: 'ADJUSTMENT',
+            revenue: rev,
+            fabric_cost: fc,
+            tailoring_cost: tc,
+            profit: rev - fc - tc,
+            note: `عكس وإلغاء طلب مسلّم (${o.order_no}): ${d.reason}`
+          })
+        }
+        // 3) Refund net payments so cash and customer paid become 0
+        if (d.refundDeposit && paid > 0) {
+          await insertRow(q, 'tailoring_payments', {
+            order_id: o.id,
+            business_date: d.date,
+            kind: 'REFUND',
+            amount: -paid,
+            note: `عكس المدفوع عند إلغاء الطلب ${o.order_no}`
+          })
+        }
+        // 4) Mark reversal in notes & bump updated_at (status stays immutable per trg_tailoring_orders_guard)
+        await q.exec(
+          `UPDATE dbo.tailoring_orders
+              SET notes = LEFT(CONCAT(N'ملغي (تم عكس الطلب): ', @r, CASE WHEN notes IS NOT NULL AND LEN(notes) > 0 THEN N' — ' + notes ELSE N'' END), 1000),
+                  updated_at = ${sqlNow()}
+            WHERE id = @id`,
+          { r: d.reason, id: o.id }
+        )
+        await audit(q, 'REVERSE_DELIVERED', 'tailoring', o.id, { ...d, returnedLines: lines.length, reversedRevenue: tot!.r, refunded: paid })
+        return
+      }
       const lines = await q.query<{ id: number; fabric_id: number; qty: number; state: string; cost: number | null }>(
         `SELECT id, fabric_id, qty, state, cost FROM dbo.tailoring_fabric_lines WHERE order_id=@id AND state IN ('RESERVED','CONSUMED')`,
         { id: o.id }

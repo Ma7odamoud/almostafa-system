@@ -754,21 +754,26 @@ function OrderDetail({ id, onClose, onEdit, closeOnEdit = true }: { id: number; 
               تسوية
             </Button>
           )}
-          {openOrder && (
+          {(openOrder || recognized) && (
             <Button variant="danger" icon={<Ban className="size-4" />} onClick={() => setPanel(panel === 'cancel' ? null : 'cancel')}>
-              إلغاء الطلب
+              {recognized ? 'عكس وإلغاء الطلب' : 'إلغاء الطلب'}
             </Button>
           )}
         </div>
       )}
       {o.status === 'DELIVERED' && (
-        <div className="mb-4 flex gap-2">
+        <div className="mb-4 flex flex-wrap gap-2">
           <Button icon={<Coins className="size-4" />} onClick={() => setPanel(panel === 'payment' ? null : 'payment')}>
             دفعة / رد مبلغ
           </Button>
           <Button icon={<Scale className="size-4" />} onClick={() => setPanel(panel === 'adjust' ? null : 'adjust')}>
             تسوية (خصم / مرتجع)
           </Button>
+          {(o.paid > 0 || o.remaining > 0 || o.profit !== 0 || (o.lines?.some((l) => l.state === 'CONSUMED') ?? false)) && (
+            <Button variant="danger" icon={<Ban className="size-4" />} onClick={() => setPanel(panel === 'cancel' ? null : 'cancel')}>
+              عكس وإلغاء الطلب (اتسجل بالغلط)
+            </Button>
+          )}
         </div>
       )}
 
@@ -1023,13 +1028,49 @@ function AdjustPanel({ order, date, onDone }: { order: TailoringOrder; date: str
 }
 
 function CancelPanel({ order, date, onDone }: { order: TailoringOrder; date: string; onDone: () => void }) {
+  const recognized = order.status === 'COMPLETED' || order.status === 'DELIVERED'
   const cut = order.lines?.some((l) => l.state === 'CONSUMED')
   const [action, setAction] = useState<'RETURN' | 'WASTE'>('RETURN')
   const [sunk, setSunk] = useState('')
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useState(recognized ? 'طلب مسجل بالغلط' : '')
   const [refund, setRefund] = useState(true)
   const { confirm } = useUi()
   const { busy, run } = useAction()
+  if (recognized) {
+    return (
+      <div className="mb-4 rounded-lg border border-red-200 bg-red-50/50 p-3">
+        <div className="mb-2 text-sm font-semibold text-red-800">
+          عكس وإلغاء الطلب بالكامل: سيتم تصفير الإيراد والربح وحق الترزي وتكلفة القماش، ورد المدفوع ({formatEGP(order.paid)})، وإرجاع أي قماش مسحوب إلى المخزن تلقائياً.
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="السبب *" className="flex-1">
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="مثلاً: طلب مكرر أو مسجل بالغلط" />
+          </Field>
+          <Button
+            variant="danger"
+            loading={busy}
+            onClick={async () => {
+              if (
+                await confirm({
+                  title: `عكس وإلغاء الطلب ${order.order_no}`,
+                  body: 'سيتم عكس كل الأرقام المالية للطلب لتصبح صفر، وإرجاع القماش للمخزن إن وجد. هل أنت متأكد؟',
+                  confirmText: 'تأكيد العكس والإلغاء',
+                  danger: true
+                })
+              )
+                run(async () => {
+                  await api('tailoring.cancel', { id: order.id, date, reason: reason.trim() || 'طلب مسجل بالغلط', fabricAction: 'RETURN', sunkCost: 0, refundDeposit: true })
+                  notifyChanged()
+                  onDone()
+                }, `تم عكس وإلغاء الطلب ${order.order_no} وإرجاع القماش للمخزن`)
+            }}
+          >
+            تأكيد العكس والإلغاء
+          </Button>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="mb-4 rounded-lg border border-red-200 bg-red-50/40 p-3">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
