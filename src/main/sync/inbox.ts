@@ -29,9 +29,15 @@ export interface InboxMessage {
   payload: unknown
 }
 
+export interface InboxDoneItem {
+  id: number
+  result: unknown
+}
+
 export interface InboxResult {
   done: number
   rejected: number
+  pendingDone?: InboxDoneItem[]
 }
 
 type Rec = Record<string, unknown>
@@ -93,6 +99,13 @@ async function finish(cloud: Queryable, id: number, state: 'DONE' | 'REJECTED', 
   })
 }
 
+/** Marks deferred inbox messages as DONE after their recorded shop operations have been pushed to the cloud. */
+export async function markInboxDone(cloud: Queryable, items: InboxDoneItem[]): Promise<void> {
+  for (const item of items) {
+    await finish(cloud, item.id, 'DONE', item.result, null)
+  }
+}
+
 /** Business refusals (not enough fabric, bad values) go back to the app; anything else is retried later. */
 function isRefusal(e: unknown): boolean {
   return e instanceof AppError || e instanceof ZodError || (e as Error)?.name === 'ZodError'
@@ -114,8 +127,13 @@ export function shopRecorder(s: Services, appVersion?: string | null): Recorder 
 }
 
 /** Records the new messages from the customers app. Stops (and tries again later) on a technical error. */
-export async function processInbox(shop: Services, cloud: Queryable, record: Recorder): Promise<InboxResult> {
-  const out: InboxResult = { done: 0, rejected: 0 }
+export async function processInbox(
+  shop: Services,
+  cloud: Queryable,
+  record: Recorder,
+  opts?: { deferDone?: boolean }
+): Promise<InboxResult> {
+  const out: InboxResult = { done: 0, rejected: 0, ...(opts?.deferDone ? { pendingDone: [] } : {}) }
   for (const m of await readInbox(cloud)) {
     let result: unknown
     try {
@@ -132,7 +150,11 @@ export async function processInbox(shop: Services, cloud: Queryable, record: Rec
         continue
       }
     }
-    await finish(cloud, m.id, 'DONE', result, null)
+    if (opts?.deferDone) {
+      out.pendingDone!.push({ id: m.id, result })
+    } else {
+      await finish(cloud, m.id, 'DONE', result, null)
+    }
     out.done++
   }
   return out
@@ -293,8 +315,18 @@ async function createOrder(s: Services, msgId: string, p: Rec, record: Recorder)
 
 async function addPayment(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
   const orderMsg = str(p.orderMsgId)
-  const order = orderMsg ? await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg }) : null
+  const sysOrderId = Number(p.sysOrderId)
+  let order: { id: number; customer_id: number | null } | null = null
+  if (Number.isSafeInteger(sysOrderId) && sysOrderId > 0) {
+    order = (await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE id = @id', { id: sysOrderId })) ?? null
+  }
+  if (!order && orderMsg) {
+    order = (await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg })) ?? null
+  }
   if (!order) throw new AppError('الطلب اللي عليه الدفعة مش موجود في السيستم')
+  if (await s.db.one('SELECT 1 AS x FROM dbo.tailoring_payments WHERE app_msg_id = @m', { m: msgId })) {
+    return orderResult(s, order.id, order.customer_id)
+  }
   const amount = piasters(p.amount, 'المبلغ')
   const kind = p.kind === 'REFUND' ? 'REFUND' : 'PAYMENT'
   if (amount > 0) {
@@ -313,7 +345,14 @@ async function addPayment(s: Services, msgId: string, p: Rec, record: Recorder):
 /** Sets the order's total paid amount to the exact value edited in the app (records PAYMENT or REFUND for the difference). */
 async function setOrderPaid(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
   const orderMsg = str(p.orderMsgId)
-  const order = orderMsg ? await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg }) : null
+  const sysOrderId = Number(p.sysOrderId)
+  let order: { id: number; customer_id: number | null } | null = null
+  if (Number.isSafeInteger(sysOrderId) && sysOrderId > 0) {
+    order = (await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE id = @id', { id: sysOrderId })) ?? null
+  }
+  if (!order && orderMsg) {
+    order = (await s.db.one<{ id: number; customer_id: number | null }>('SELECT id, customer_id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg })) ?? null
+  }
   if (!order) throw new AppError('الطلب اللي عليه الدفعة مش موجود في السيستم')
   if (await s.db.one('SELECT 1 AS x FROM dbo.tailoring_payments WHERE app_msg_id = @m', { m: msgId })) {
     return orderResult(s, order.id, order.customer_id)
@@ -455,9 +494,20 @@ async function updateOrder(s: Services, msgId: string, p: Rec, record: Recorder)
 async function deliverOrder(s: Services, p: Rec, record: Recorder): Promise<unknown> {
   const date = isoDate(p.date) ?? today()
   const orderMsg = str(p.orderMsgId)
+  const sysOrderId = Number(p.sysOrderId)
   const targets: { id: number; customer_id: number | null; status: string; remaining: number; order_date: string }[] = []
 
-  if (orderMsg) {
+  if (Number.isSafeInteger(sysOrderId) && sysOrderId > 0) {
+    const o = await s.db.one<{ id: number; customer_id: number | null; status: string; remaining: number; order_date: string }>(
+      `SELECT v.id, v.customer_id, v.status, v.remaining, CONVERT(CHAR(10), t.order_date, 23) AS order_date
+         FROM dbo.v_app_orders v JOIN dbo.tailoring_orders t ON t.id = v.id
+        WHERE v.id = @id`,
+      { id: sysOrderId }
+    )
+    if (!o) throw new AppError('الطلب المطلوب تسليمه مش موجود في السيستم')
+    if (o.status === 'CANCELLED') throw new AppError('الطلب ملغي ولا يمكن تسليمه')
+    targets.push(o)
+  } else if (orderMsg) {
     const o = await s.db.one<{ id: number; customer_id: number | null; status: string; remaining: number; order_date: string }>(
       `SELECT v.id, v.customer_id, v.status, v.remaining, CONVERT(CHAR(10), t.order_date, 23) AS order_date
          FROM dbo.v_app_orders v JOIN dbo.tailoring_orders t ON t.id = v.id
