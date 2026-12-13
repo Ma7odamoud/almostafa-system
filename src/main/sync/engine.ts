@@ -7,7 +7,7 @@ import { CloudDatabase } from '../cloud/clouddb'
 import { AppError, type DbConfig } from '../db/sqlserver'
 import { createServices, type Services } from '../services'
 import { cloudMark, pullChanges, setPullMark, type PullResult } from './pull'
-import { processInbox, shopRecorder, type InboxResult } from './inbox'
+import { markInboxDone, processInbox, shopRecorder, type InboxResult } from './inbox'
 import { pushQueue, type PushResult } from './push'
 import { isRecording, setRecording, type QueueCounts } from './queue'
 
@@ -167,13 +167,17 @@ export class SyncEngine {
     this.lastAttemptAt = new Date().toISOString()
     try {
       const cloud = await this.openCloud()
-      // what the customers app sent is recorded here first (as shop operations), then goes up with the rest
-      const inbox = await processInbox(s, cloud.db, shopRecorder(s, this.appVersion))
+      // what the customers app sent is recorded here first (as shop operations), then goes up with the rest;
+      // mark inbox rows DONE only after pushQueue lands them in the cloud so mobile never reads stale cloud rows
+      const inbox = await processInbox(s, cloud.db, shopRecorder(s, this.appVersion), { deferDone: true })
       const r = await pushQueue(s, cloud, { appVersion: this.appVersion })
       this.lastError = r.stoppedReason
       if (r.stoppedReason) {
         await this.failed()
         return { ...r, pulled: null, inbox }
+      }
+      if (inbox.pendingDone?.length) {
+        await markInboxDone(cloud.db, inbox.pendingDone)
       }
       // the shop's own changes went first; now what changed in the cloud comes back
       const pulled = await pullChanges(s, cloud)
