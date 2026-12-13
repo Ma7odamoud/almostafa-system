@@ -138,7 +138,11 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
             value={<AnimatedNumber value={data.pendingDeposits.amount} format={formatEGP} />}
             tone="brand"
             icon={<Scissors className="size-4" />}
-            sub={data.pendingDeposits.orderCount > 0 ? `على ${data.pendingDeposits.orderCount} طلب · متبقي ${formatEGP(data.pendingDeposits.remaining)}` : 'لا يوجد عربون معلق'}
+            sub={
+              data.pendingDeposits.orderCount > 0
+                ? `على ${data.pendingDeposits.orderCount} طلب مفتوح · إجمالي المتبقي ${formatEGP(data.pendingDeposits.remaining)}`
+                : 'لا توجد طلبات مفتوحة'
+            }
           />
           <Stat
             staggerIndex={7}
@@ -206,6 +210,11 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
                       التسليم: {formatDateAr(o.due_date)}
                       {o.remaining > 0 && <span className="mr-1.5 text-amber-700">· متبقي {formatEGP(o.remaining)}</span>}
                     </div>
+                    {(o.customer_open_orders ?? 0) > 1 && (o.customer_remaining ?? 0) > o.remaining && (
+                      <div className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                        إجمالي متبقي العميل: {formatEGP(o.customer_remaining)} ({o.customer_open_orders} طلبات مفتوحة)
+                      </div>
+                    )}
                   </div>
                   <Button size="sm" variant="primary" icon={<Check className="size-3.5" />} onClick={() => setDelivering(o)}>
                     تم التسليم
@@ -213,6 +222,17 @@ export function Dashboard({ weekStart }: { weekStart: number }) {
                 </li>
               ))}
             </ul>
+          )}
+          {data.pendingDeposits.undatedCount > 0 && (
+            <div className="flex items-center justify-between gap-2 border-t border-amber-200/80 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
+              <span>
+                يوجد <b>{data.pendingDeposits.undatedCount}</b> طلب مفتوح بدون تاريخ تسليم
+                {data.pendingDeposits.undatedRemaining > 0 && <> · متبقي <b>{formatEGP(data.pendingDeposits.undatedRemaining)}</b></>}
+              </span>
+              <Link to="/tailoring" className="shrink-0 font-bold text-navy-700 hover:underline">
+                عرضها
+              </Link>
+            </div>
           )}
         </Card>
       </div>

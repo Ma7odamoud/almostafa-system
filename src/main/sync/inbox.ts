@@ -143,6 +143,7 @@ export async function applyMessage(s: Services, m: InboxMessage, record: Recorde
   if (typeof p !== 'object') throw new AppError('رسالة غير صالحة')
   if (m.kind === 'customer.save') return saveCustomer(s, p, record)
   if (m.kind === 'order.create') return createOrder(s, m.msgId, p, record)
+  if (m.kind === 'order.update') return updateOrder(s, m.msgId, p, record)
   if (m.kind === 'order.payment') return addPayment(s, m.msgId, p, record)
   if (m.kind === 'order.setPaid') return setOrderPaid(s, m.msgId, p, record)
   if (m.kind === 'order.deliver') return deliverOrder(s, p, record)
@@ -332,6 +333,123 @@ async function setOrderPaid(s: Services, msgId: string, p: Rec, record: Recorder
     })
   }
   return orderResult(s, order.id, order.customer_id)
+}
+
+/** Updates an existing tailoring order from the customers app (price, per-suit item prices, due date, notes, and optional paid amount). */
+async function updateOrder(s: Services, msgId: string, p: Rec, record: Recorder): Promise<unknown> {
+  const orderMsg = str(p.orderMsgId)
+  const sysOrderId = Number(p.sysOrderId)
+  let targetId: number | null = null
+  if (Number.isSafeInteger(sysOrderId) && sysOrderId > 0) {
+    const r = await s.db.one<{ id: number }>('SELECT id FROM dbo.tailoring_orders WHERE id = @id', { id: sysOrderId })
+    if (r) targetId = r.id
+  }
+  if (!targetId && orderMsg) {
+    const r = await s.db.one<{ id: number }>('SELECT id FROM dbo.tailoring_orders WHERE app_msg_id = @m', { m: orderMsg })
+    if (r) targetId = r.id
+  }
+  if (!targetId) throw new AppError('الطلب المطلوب تعديله مش موجود في السيستم')
+
+  const cur = await s.tailoring.get(targetId)
+  if (cur.status === 'CANCELLED') throw new AppError('الطلب ملغي ولا يمكن تعديله')
+
+  const effDate = isoDate(p.date) ?? today()
+  const nextDue = p.dueDate !== undefined ? isoDate(p.dueDate) : cur.due_date
+  const nextNotes = p.notes !== undefined ? str(p.notes) : cur.notes
+
+  let nextPrice = cur.suit_price
+  let nextTailorFee = cur.tailor_fee
+  let nextItems = (cur.items ?? []).map((it) => ({
+    itemType: it.item_type,
+    fabricSource: it.fabric_source,
+    fabricId: it.fabric_source === 'STORE' ? it.fabric_id : null,
+    fabricName: it.fabric_name,
+    qty: it.qty,
+    price: it.price,
+    tailorFee: it.tailor_fee,
+    notes: it.notes
+  }))
+
+  if (Array.isArray(p.items) && p.items.length > 0 && nextItems.length === p.items.length) {
+    nextItems = nextItems.map((it, idx) => {
+      const inc = (p.items as Rec[])[idx] || {}
+      return {
+        ...it,
+        price: inc.price !== undefined ? piasters(inc.price, `سعر القطعة ${idx + 1}`) : it.price,
+        tailorFee: inc.tailorFee !== undefined ? piasters(inc.tailorFee, `تكلفة الترزي للقطعة ${idx + 1}`) : it.tailorFee,
+        notes: inc.notes !== undefined ? str(inc.notes) : it.notes
+      }
+    })
+    nextPrice = nextItems.reduce((a, x) => a + x.price, 0)
+    nextTailorFee = nextItems.reduce((a, x) => a + x.tailorFee, 0)
+  } else if (p.total !== undefined && p.total !== null) {
+    nextPrice = piasters(p.total, 'سعر الطلب')
+    if (nextItems.length === 1) {
+      nextItems = [{ ...nextItems[0], price: nextPrice }]
+    }
+  }
+
+  if (cur.status === 'PENDING' || cur.status === 'IN_PROGRESS') {
+    const validDue = nextDue && nextDue >= cur.order_date ? nextDue : cur.due_date
+    const savePayload: Record<string, unknown> = {
+      id: cur.id,
+      customerId: cur.customer_id,
+      customerName: cur.customer_name,
+      customerPhone: cur.customer_phone,
+      description: cur.description,
+      fabricSource: cur.fabric_source,
+      extraCosts: cur.extra_costs,
+      orderDate: cur.order_date,
+      dueDate: validDue,
+      measurements: cur.measurements,
+      notes: nextNotes,
+      deposit: 0
+    }
+    if (nextItems.length > 0) {
+      savePayload.items = nextItems
+    } else {
+      savePayload.suitPrice = nextPrice
+      savePayload.tailorFee = nextTailorFee
+      savePayload.lines = (cur.lines ?? [])
+        .filter((l) => l.state === 'RESERVED' || l.state === 'CONSUMED')
+        .map((l) => ({ fabricId: l.fabric_id, qty: l.qty }))
+    }
+    await record('tailoring.save', savePayload)
+  } else {
+    // COMPLETED or DELIVERED: record any price change as an accounting adjustment
+    const currentEffectivePrice = cur.paid + cur.remaining
+    const delta = nextPrice - currentEffectivePrice
+    if (delta !== 0) {
+      const adjDate = cur.completed_date && effDate < cur.completed_date ? cur.completed_date : effDate
+      await record('tailoring.adjust', {
+        id: cur.id,
+        date: adjDate,
+        revenueDelta: delta,
+        tailoringCostDelta: 0,
+        note: 'تعديل السعر من تطبيق العملاء'
+      })
+    }
+  }
+
+  if (p.paid !== undefined && p.paid !== null) {
+    if (!(await s.db.one('SELECT 1 AS x FROM dbo.tailoring_payments WHERE app_msg_id = @m', { m: msgId }))) {
+      const targetPaid = piasters(p.paid, 'المدفوع')
+      const curPaidRow = await s.db.one<{ paid: number }>('SELECT ISNULL(SUM(amount), 0) AS paid FROM dbo.tailoring_payments WHERE order_id = @id', { id: cur.id })
+      const diff = targetPaid - (curPaidRow?.paid ?? 0)
+      if (diff !== 0) {
+        await record('tailoring.payment', {
+          id: cur.id,
+          date: effDate,
+          kind: diff > 0 ? 'PAYMENT' : 'REFUND',
+          amount: Math.abs(diff),
+          note: 'تعديل المدفوع من تطبيق العملاء',
+          appMsgId: msgId
+        })
+      }
+    }
+  }
+
+  return orderResult(s, cur.id, cur.customer_id)
 }
 
 async function deliverOrder(s: Services, p: Rec, record: Recorder): Promise<unknown> {

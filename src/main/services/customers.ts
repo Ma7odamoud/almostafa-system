@@ -14,7 +14,9 @@ const CUSTOMER_SELECT = `
     FROM dbo.customers c
     OUTER APPLY (SELECT COUNT(*) AS orders,
                         SUM(CASE WHEN o.status IN ('PENDING','IN_PROGRESS','COMPLETED') THEN 1 ELSE 0 END) AS open_orders,
-                        SUM(CASE WHEN o.status = 'CANCELLED' THEN 0 ELSE o.suit_price END) AS total,
+                        SUM(CASE WHEN o.status = 'CANCELLED' THEN 0
+                                 WHEN o.status IN ('COMPLETED','DELIVERED') THEN (o.paid + o.remaining)
+                                 ELSE o.suit_price END) AS total,
                         SUM(o.paid) AS paid, SUM(o.remaining) AS remaining,
                         CONVERT(CHAR(10), MAX(o2.order_date), 23) AS last_order
                    FROM dbo.v_app_orders o JOIN dbo.tailoring_orders o2 ON o2.id = o.id

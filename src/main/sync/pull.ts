@@ -66,6 +66,98 @@ export interface TableChanges {
   rows: Record<string, unknown>[]
 }
 
+function sameVal(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a == null && b == null) return true
+  if (a == null || b == null) return false
+  return String(a) === String(b)
+}
+
+function sameRow(a: Record<string, unknown>, b: Record<string, unknown>, cols: ColumnInfo[]): boolean {
+  for (const col of cols) {
+    if (!sameVal(a[col.name], b[col.name])) return false
+  }
+  return true
+}
+
+/** Keeps only cloud rows that actually differ from the shop's local copy, avoiding redundant Sch-M locks on echoed pushes. */
+async function filterActualChanges(
+  shop: Queryable,
+  changes: TableChanges[],
+  deletes: { tbl: string; row_id: number }[],
+  keep: Set<string>
+): Promise<{ changes: TableChanges[]; deletes: { tbl: string; row_id: number }[]; kept: number }> {
+  let kept = 0
+  const outChanges: TableChanges[] = []
+  for (const c of changes) {
+    if (c.rows.length === 0) {
+      outChanges.push(c)
+      continue
+    }
+    const natural = c.table === 'settings'
+    const key = natural ? 'k' : 'id'
+    const candidates = c.rows.filter((r) => {
+      if (!natural && keep.has(`${c.table}:${r.id}`)) {
+        kept++
+        return false
+      }
+      return true
+    })
+    if (candidates.length === 0) {
+      outChanges.push({ ...c, rows: [] })
+      continue
+    }
+    const localMap = new Map<string, Record<string, unknown>>()
+    const BATCH = 200
+    for (let i = 0; i < candidates.length; i += BATCH) {
+      const slice = candidates.slice(i, i + BATCH)
+      const params: Params = {}
+      const ph = slice.map((r, j) => {
+        params[`k${j}`] = r[key] as Params[string]
+        return `@k${j}`
+      })
+      const existing = await shop.query<Record<string, unknown>>(
+        `SELECT ${c.cols.map(portable).join(', ')} FROM dbo.${quote(c.table)} WHERE ${quote(key)} IN (${ph.join(', ')})`,
+        params
+      )
+      for (const row of existing) localMap.set(String(row[key]), row)
+    }
+    const diffRows = candidates.filter((r) => {
+      const local = localMap.get(String(r[key]))
+      return !local || !sameRow(local, r, c.cols)
+    })
+    outChanges.push({ ...c, rows: diffRows })
+  }
+
+  const known = new Set<string>(REPLICATED_TABLES)
+  const outDeletes: { tbl: string; row_id: number }[] = []
+  const byTbl = new Map<string, number[]>()
+  for (const d of deletes) {
+    if (!known.has(d.tbl)) continue
+    if (keep.has(`${d.tbl}:${d.row_id}`)) {
+      kept++
+      continue
+    }
+    const arr = byTbl.get(d.tbl) ?? []
+    arr.push(d.row_id)
+    byTbl.set(d.tbl, arr)
+  }
+  for (const [tbl, ids] of byTbl.entries()) {
+    const uniq = [...new Set(ids)]
+    for (let i = 0; i < uniq.length; i += 200) {
+      const slice = uniq.slice(i, i + 200)
+      const params: Params = {}
+      const ph = slice.map((id, j) => {
+        params[`id${j}`] = id
+        return `@id${j}`
+      })
+      const present = await shop.query<{ id: number }>(`SELECT id FROM dbo.${quote(tbl)} WHERE id IN (${ph.join(', ')})`, params)
+      for (const row of present) outDeletes.push({ tbl, row_id: row.id })
+    }
+  }
+  return { changes: outChanges, deletes: outDeletes, kept }
+}
+
 export async function pullChanges(shop: Services, cloud: Services): Promise<PullResult> {
   if ((await pendingCount(shop.db)) > 0) return { ...ZERO, waitingForQueue: true }
   const from = await getPullMark(shop.db)
@@ -75,52 +167,61 @@ export async function pullChanges(shop: Services, cloud: Services): Promise<Pull
   const RANGE = `row_ver >= CONVERT(BINARY(8), @a, 1) AND row_ver < CONVERT(BINARY(8), @b, 1)`
 
   // 1) read the changes from the cloud (network), before touching the shop's copy
-  const changes: TableChanges[] = []
+  const rawChanges: TableChanges[] = []
   for (const t of REPLICATED_TABLES) {
     const cloudCols = dataColumns(await columns(cloud.db, t))
     const localNames = new Set(dataColumns(await columns(shop.db, t)).map((c) => c.name))
     const cols = cloudCols.filter((c) => localNames.has(c.name))
     const rows = await cloud.db.query(`SELECT ${cols.map(portable).join(', ')} FROM dbo.${quote(t)} WHERE ${RANGE}`, range)
-    changes.push({ table: t, cols, rows })
+    rawChanges.push({ table: t, cols, rows })
   }
-  const deletes = await cloud.db.query<{ tbl: string; row_id: number }>(
+  const rawDeletes = await cloud.db.query<{ tbl: string; row_id: number }>(
     `SELECT tbl, row_id FROM dbo.sync_deletes WHERE ${RANGE} ORDER BY seq`,
     range
   )
-  const total = changes.reduce((n, c) => n + c.rows.length, 0) + deletes.length
 
   // rows owned by operations in conflict keep the shop's version until the owner decides
   const keep = new Set<string>()
   for (const c of await readQueue(shop, 'CONFLICT', 10_000)) for (const k of ownedKeys(c)) keep.add(k)
 
-  // 2) apply them in one local transaction
-  const result = { ...ZERO }
+  // skip rows that are already identical locally (most pulls only echo the shop's own pushed ops)
+  const filtered = await filterActualChanges(shop.db, rawChanges, rawDeletes, keep)
+  const changes = filtered.changes
+  const deletes = filtered.deletes
+  const total = changes.reduce((n, c) => n + c.rows.length, 0) + deletes.length
+
+  // 2) apply only real changes in one local transaction
+  const result = { ...ZERO, kept: filtered.kept }
   const applied = await shop.db.tx(async (t) => {
     // wait for any operation being recorded right now, and hold new ones until this is saved
     await takeSyncLock(t, 'Exclusive')
     // a change recorded while we were reading must reach the cloud first
     if ((await pendingCount(t)) > 0) return false
     if (total > 0) {
+      const touched = new Set<string>()
+      for (const c of changes) if (c.rows.length > 0) touched.add(c.table)
+      for (const d of deletes) touched.add(d.tbl)
+      const needsRecompute = touched.has('stock_movements') || touched.has('tailoring_fabric_lines') || touched.has('fabrics')
+      if (needsRecompute) touched.add('fabrics')
+      // Only take Sch-M on all tables if there are deletes (incoming FKs); otherwise lock only touched tables in fixed order
+      const lockTables = deletes.length > 0 ? [...REPLICATED_TABLES] : REPLICATED_TABLES.filter((tb) => touched.has(tb))
+
       // never stall UI reads behind an unbounded Sch-M wait during pull
       await t.exec('SET LOCK_TIMEOUT 15000')
       try {
-        for (const tb of REPLICATED_TABLES) {
+        for (const tb of lockTables) {
           await t.exec(`ALTER TABLE dbo.${quote(tb)} NOCHECK CONSTRAINT ALL`)
           await t.exec(`DISABLE TRIGGER ALL ON dbo.${quote(tb)}`)
         }
         const known = new Set<string>(REPLICATED_TABLES)
         for (const d of deletes) {
           if (!known.has(d.tbl)) continue
-          if (keep.has(`${d.tbl}:${d.row_id}`)) {
-            result.kept++
-            continue
-          }
           result.deleted += await t.exec(`DELETE FROM dbo.${quote(d.tbl)} WHERE id = @id`, { id: d.row_id })
         }
         for (const c of changes) await upsertRows(t, c, keep, result)
-        await recomputeBalances(t)
+        if (needsRecompute) await recomputeBalances(t)
         await restoreShopIdRange(t)
-        for (const tb of REPLICATED_TABLES) {
+        for (const tb of lockTables) {
           await t.exec(`ENABLE TRIGGER ALL ON dbo.${quote(tb)}`)
           // every relation is checked again: a broken change fails here and nothing is kept
           await t.exec(`ALTER TABLE dbo.${quote(tb)} WITH CHECK CHECK CONSTRAINT ALL`)
