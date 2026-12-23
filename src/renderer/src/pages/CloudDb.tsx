@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CloudUpload, GitCompare, Home, PlugZap, RefreshCw, Save, Send, Store, XCircle } from 'lucide-react'
+import { CheckCircle2, CloudDownload, CloudUpload, GitCompare, Home, PlugZap, RefreshCw, Save, Send, Store, XCircle } from 'lucide-react'
 import type { AppStatus } from '@shared/types'
 import { api, useAsync } from '../lib/api'
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, Notice, PageHeader, cx, useAction, useUi } from '../components/ui'
@@ -49,6 +49,21 @@ interface UploadPreview {
   cloudRows: number
   localSizeMb: number
   blockedReason: string | null
+}
+interface DownloadPreview {
+  localDatabase: string
+  cloudDatabase: string
+  localSchema: number
+  cloudSchema: number | null
+  localRows: number
+  cloudRows: number
+  openConflicts: number
+  blockedReason: string | null
+}
+interface DownloadResult {
+  compare: CompareResult
+  requeuedInbox: number
+  resolvedConflicts: number
 }
 
 const CONFIRM_WORD = 'تأكيد'
@@ -99,6 +114,7 @@ export function CloudDb({ status, onReload }: { status: AppStatus; onReload: () 
           <CloudCheck enabled={!!s.server && s.hasPassword} />
           {status.mode === 'local' && !s.demo && <SyncCard enabled={!!s.server && s.hasPassword} />}
           {status.mode === 'local' && !s.demo && <UploadCard enabled={!!s.server && s.hasPassword} />}
+          {status.mode === 'local' && !s.demo && <DownloadCard enabled={!!s.server && s.hasPassword} />}
           {status.mode === 'local' && !s.demo && <CompareCard enabled={!!s.server && s.hasPassword} />}
           <ModeCard view={s} status={status} onChanged={onReload} />
         </div>
@@ -477,6 +493,111 @@ function UploadCard({ enabled }: { enabled: boolean }) {
               </>
             )}
             {up.busy && <p className="text-ink-500">جاري الرفع… ممكن ياخد كذا دقيقة على النت.</p>}
+          </div>
+        )}
+      </Modal>
+    </Card>
+  )
+}
+
+function DownloadCard({ enabled }: { enabled: boolean }) {
+  const [preview, setPreview] = useState<DownloadPreview | null>(null)
+  const [word, setWord] = useState('')
+  const [result, setResult] = useState<DownloadResult | null>(null)
+  const prep = useAction()
+  const dl = useAction()
+  const { toast } = useUi()
+  return (
+    <Card
+      title="سحب نسخة كاملة من السحابة للمحل"
+      actions={
+        <Button
+          size="sm"
+          icon={<CloudDownload className="size-4" />}
+          disabled={!enabled}
+          loading={prep.busy}
+          onClick={() =>
+            prep.run(async () => {
+              setWord('')
+              setResult(null)
+              setPreview(await api<DownloadPreview>('clouddb.downloadPreview'))
+            })
+          }
+        >
+          سحب من السحابة…
+        </Button>
+      }
+    >
+      <p className="text-[13px] leading-6 text-ink-500">
+        استخدم ده لو غيرت الهارد أو نقلت السيستم على جهاز جديد أو استعدت نسخة أقدم من السحابة. بيبدّل بيانات الجهاز ده بنسخة السحابة الكاملة (وبياخد نسخة أمان تلقائية الأول)، ولو فيه عمليات من التليفون وقفت بسبب تعارضات المزامنة بيعيد تنفيذها تلقائياً من غير تكرار.
+      </p>
+      {result && (
+        <div className="mt-3 flex flex-col gap-2">
+          {result.requeuedInbox > 0 && (
+            <Notice tone="info">تمت إعادة تشغيل {result.requeuedInbox} عملية من تطبيق التليفون ومزامنتها تلقائياً.</Notice>
+          )}
+          <CompareTable result={result.compare} />
+        </div>
+      )}
+      <Modal
+        open={!!preview}
+        onClose={() => !dl.busy && setPreview(null)}
+        title="تأكيد السحب من السحابة للمحل"
+        width="max-w-lg"
+        footer={
+          <>
+            <Button onClick={() => setPreview(null)} disabled={dl.busy}>
+              تراجع
+            </Button>
+            <Button
+              variant="primary"
+              loading={dl.busy}
+              disabled={!!preview?.blockedReason || word.trim() !== CONFIRM_WORD}
+              onClick={() =>
+                dl.run(async () => {
+                  const r = await api<DownloadResult>('clouddb.download', { confirm: word, requeueFailedInbox: true })
+                  setResult(r)
+                  setPreview(null)
+                  toast(
+                    r.requeuedInbox > 0
+                      ? `تم السحب من السحابة وإعادة مزامنة ${r.requeuedInbox} عملية من التليفون`
+                      : 'تم السحب من السحابة بنجاح والمحل بقى مطابق للسحابة',
+                    'ok'
+                  )
+                })
+              }
+            >
+              ابدأ السحب
+            </Button>
+          </>
+        }
+      >
+        {preview && (
+          <div className="flex flex-col gap-3 text-sm leading-7 text-ink-700">
+            {preview.blockedReason && <ErrorBox>{preview.blockedReason}</ErrorBox>}
+            <table className="w-full text-[13px]">
+              <tbody>
+                <Row k="قاعدة السحابة (اللي هتتسحب)" v={<b dir="ltr">{preview.cloudDatabase}</b>} />
+                <Row k="عدد السجلات في السحابة" v={preview.cloudRows.toLocaleString('ar-EG')} />
+                <Row k="قاعدة المحل (اللي هتتبدّل)" v={<span dir="ltr">{preview.localDatabase}</span>} />
+                <Row k="عدد السجلات الحالية في المحل" v={preview.localRows.toLocaleString('ar-EG')} />
+                {preview.openConflicts > 0 && (
+                  <Row k="تعارضات مفتوحة هتتحل" v={<Badge tone="amber">{preview.openConflicts}</Badge>} />
+                )}
+              </tbody>
+            </table>
+            {!preview.blockedReason && (
+              <>
+                <Notice tone="warn">
+                  البيانات الحالية على الجهاز ده هتتبدّل بنسخة السحابة، وهتتاخد نسخة أمان تلقائية الأول.
+                  {preview.openConflicts > 0 && ' العمليات اللي كانت جاية من التليفون ووقفت في التعارضات هتتّعاد تلقائياً بعد السحب.'}
+                </Notice>
+                <Field label={`اكتب كلمة "${CONFIRM_WORD}" للمتابعة`}>
+                  <Input value={word} onChange={(e) => setWord(e.target.value)} autoFocus />
+                </Field>
+              </>
+            )}
+            {dl.busy && <p className="text-ink-500">جاري السحب من السحابة… ممكن ياخد دقيقة على النت.</p>}
           </div>
         )}
       </Modal>

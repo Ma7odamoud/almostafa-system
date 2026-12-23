@@ -32,6 +32,8 @@ export interface InboxMessage {
 export interface InboxDoneItem {
   id: number
   result: unknown
+  seqFrom?: number
+  seqTo?: number
 }
 
 export interface InboxResult {
@@ -99,9 +101,19 @@ async function finish(cloud: Queryable, id: number, state: 'DONE' | 'REJECTED', 
   })
 }
 
-/** Marks deferred inbox messages as DONE after their recorded shop operations have been pushed to the cloud. */
-export async function markInboxDone(cloud: Queryable, items: InboxDoneItem[]): Promise<void> {
+/** Marks deferred inbox messages as DONE only when all their recorded shop operations reached the cloud (SENT). */
+export async function markInboxDone(cloud: Queryable, items: InboxDoneItem[], shop?: Queryable): Promise<void> {
   for (const item of items) {
+    if (shop && item.seqFrom !== undefined && item.seqTo !== undefined && item.seqTo > item.seqFrom) {
+      const r = await shop.one<{ bad: number }>(
+        `SELECT COUNT(*) AS bad FROM dbo.sync_op_queue WHERE seq > @from AND seq <= @to AND state <> 'SENT'`,
+        { from: item.seqFrom, to: item.seqTo }
+      )
+      if ((r?.bad ?? 0) > 0) {
+        await finish(cloud, item.id, 'REJECTED', null, 'تعارض في المزامنة مع السحابة — راجع شاشة تعارضات المزامنة على جهاز المحل')
+        continue
+      }
+    }
     await finish(cloud, item.id, 'DONE', item.result, null)
   }
 }
@@ -135,6 +147,9 @@ export async function processInbox(
 ): Promise<InboxResult> {
   const out: InboxResult = { done: 0, rejected: 0, ...(opts?.deferDone ? { pendingDone: [] } : {}) }
   for (const m of await readInbox(cloud)) {
+    const seqFrom = opts?.deferDone
+      ? ((await shop.db.one<{ mx: number }>(`SELECT ISNULL(MAX(seq), 0) AS mx FROM dbo.sync_op_queue`))?.mx ?? 0)
+      : 0
     let result: unknown
     try {
       result = await applyMessage(shop, m, record)
@@ -151,7 +166,8 @@ export async function processInbox(
       }
     }
     if (opts?.deferDone) {
-      out.pendingDone!.push({ id: m.id, result })
+      const seqTo = (await shop.db.one<{ mx: number }>(`SELECT ISNULL(MAX(seq), 0) AS mx FROM dbo.sync_op_queue`))?.mx ?? seqFrom
+      out.pendingDone!.push({ id: m.id, result, seqFrom, seqTo })
     } else {
       await finish(cloud, m.id, 'DONE', result, null)
     }

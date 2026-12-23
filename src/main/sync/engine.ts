@@ -177,7 +177,7 @@ export class SyncEngine {
         return { ...r, pulled: null, inbox }
       }
       if (inbox.pendingDone?.length) {
-        await markInboxDone(cloud.db, inbox.pendingDone)
+        await markInboxDone(cloud.db, inbox.pendingDone, s.db)
       }
       // the shop's own changes went first; now what changed in the cloud comes back
       const pulled = await pullChanges(s, cloud)
