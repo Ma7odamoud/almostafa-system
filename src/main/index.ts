@@ -13,7 +13,7 @@ import { CloudBackupService } from './cloud/service'
 import { htmlToPng, invoiceHtml, measurementSlipHtml, printHtml } from './printing'
 import { resetAllData } from './reset'
 import { OPS, isOpKind, recordOp, type OpKind } from './sync/ops'
-import { isRecording, shopIsSyncing } from './sync/queue'
+import { isRecording, setRecording, shopIsSyncing } from './sync/queue'
 import { SyncEngine } from './sync/engine'
 import { dropRefused, markReviewed, openInCloud, refusedInShop, retryRefused, type ConflictItem } from './sync/conflicts'
 import { WORKER_FLAG, installWorker, removeWorker, runSyncWorker, workerInfo } from './worker'
@@ -169,6 +169,10 @@ function getCloud(): CloudBackupService {
       async (path) => {
         await need().backup.restore(path)
         await connect() // re-run migrations & reload settings on the restored database
+        if (services && syncRecording) {
+          await setRecording(services.db, false)
+          syncRecording = false
+        }
       },
       () => config.backupDir,
       () => config.database
@@ -341,6 +345,24 @@ const handlers: Record<string, Handler> = {
       const r = await withCloud((c) => c.uploadFrom(localDb(), config.database, String(a?.confirm ?? '')))
       // the cloud now holds everything, including what was waiting in the queue
       if (syncRecording && r.equal) await sync.afterUpload()
+      return r
+    }),
+  'clouddb.downloadPreview': () => withCloud((c) => c.downloadPreview(localDb(), config.database)),
+  'clouddb.download': (a: { confirm: string; requeueFailedInbox?: boolean }) =>
+    exclusive('جاري سحب نسخة كاملة من السحابة', async () => {
+      const s = need()
+      await s.backup.backup('SAFETY').catch(() => undefined)
+      const r = await withCloud((c) =>
+        c.downloadTo(localDb(), config.database, String(a?.confirm ?? ''), {
+          requeueFailedInbox: a?.requeueFailedInbox !== false
+        })
+      )
+      await sync.resetQueue()
+      syncRecording = true
+      if (r.requeuedInbox > 0) {
+        await sync.sendNow().catch(() => undefined)
+      }
+      win?.webContents.send('sync:dataChanged')
       return r
     }),
   // sync (shop computer)
@@ -549,6 +571,10 @@ const handlers: Record<string, Handler> = {
     const s = need()
     const res = await s.backup.restore(file)
     await connect() // re-run migrations & reload settings on the restored database
+    if (services && syncRecording) {
+      await setRecording(services.db, false)
+      syncRecording = false
+    }
     return res
   },
   'backup.setDirs': async (a: { mirrorDir: string | null; autoBackupHours?: number; keepAuto?: number }) => {
